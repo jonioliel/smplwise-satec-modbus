@@ -26,14 +26,21 @@ def _words(*values: int) -> list[int]:
     return words
 
 
+def _floats(*values: float) -> list[int]:
+    return _words(*(int.from_bytes(struct.pack(">f", value), "big") for value in values))
+
+
 def _fixture(*, model=13550, current_range=5, pt_ratio=10, energy_decimals=3):
+    totals = _words(-789, -300, 915, -920)
     return {
         (46080, 4): _words(1_234_567, model),
         (46100, 2): [4412, 27],
         (46116, 1): [current_range],
         (46209, 1): [pt_ratio],
-        (46258, 1): [energy_decimals],
-        (14336, 8): _words(-789, -300, 915, -920),
+        (46257, 2): [5, energy_decimals],
+        (14336, 8): totals,
+        (14336, 2): totals[:2],
+        (14338, 6): totals[2:],
         (14468, 2): _words(5001),
         (14720, 4): _words(1_234_567, 40_500),
         (13952, 36): _words(
@@ -73,10 +80,8 @@ class PM335ProfileTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(values["power_factor", 2], -92.0)
         self.assertEqual(values["energy_import", 3], 606.707)
 
-    async def test_grouped_priority_checks_frequency_and_publishes_only_totals(self):
+    async def test_priority_reads_only_total_active_power_after_format_detection(self):
         registers = _fixture()
-        registers[14336, 2] = registers[14336, 8][:2]
-        registers[14338, 6] = registers[14336, 8][2:]
         calls = []
 
         async def read(address, count):
@@ -84,25 +89,34 @@ class PM335ProfileTests(unittest.IsolatedAsyncioTestCase):
             return registers[address, count]
 
         identity = await async_read_pm335_identity(read)
-        calls.clear()
-        priority = await async_read_pm335_measurement_group(read, identity, group="priority")
-        self.assertEqual(calls, [(14468, 2), (14336, 2), (14720, 4)])
-        self.assertEqual(
-            priority,
-            {
-                ("power", None): -789.0,
-                ("energy_import", None): 1234.567,
-                ("energy_export", None): 40.5,
-            },
-        )
 
         calls.clear()
+        priority = await async_read_pm335_measurement_group(
+            read, identity, group="priority"
+        )
+        self.assertEqual(calls, [])
+        self.assertEqual(priority.values, {})
+        self.assertIsNone(priority.analog_format)
+
         detail = await async_read_pm335_measurement_group(read, identity, group="detail")
-        self.assertEqual(calls, [(14338, 6), (14468, 2), (13952, 36), (14848, 6)])
-        self.assertEqual(detail["frequency", None], 50.01)
-        self.assertEqual(detail["power", 3], 300.0)
-        self.assertEqual(detail["energy_import", 3], 606.707)
-        self.assertTrue(priority.keys().isdisjoint(detail))
+        self.assertEqual(
+            calls, [(14468, 2), (14338, 6), (13952, 36), (14720, 4), (14848, 6)]
+        )
+        self.assertEqual((detail.analog_format, detail.energy_format), ("integer", "integer"))
+        self.assertEqual(detail.values["frequency", None], 50.01)
+        self.assertEqual(detail.values["power", 3], 300.0)
+        self.assertEqual(detail.values["energy_import", None], 1234.567)
+        self.assertEqual(detail.values["energy_export", None], 40.5)
+        self.assertEqual(detail.values["energy_import", 3], 606.707)
+
+        calls.clear()
+        priority = await async_read_pm335_measurement_group(
+            read, identity, group="priority", analog_format=detail.analog_format
+        )
+        self.assertEqual(calls, [(14336, 2)])
+        self.assertEqual(priority.values, {("power", None): -789.0})
+        self.assertIsNone(priority.energy_format)
+        self.assertTrue(priority.values.keys().isdisjoint(detail.values))
 
         registers[13952, 36][-2:] = _words(1001)
         with self.assertRaisesRegex(RegisterDataError, "outside the PRO integer register range"):
@@ -176,8 +190,93 @@ class PM335ProfileTests(unittest.IsolatedAsyncioTestCase):
         identity = await async_read_pm335_identity(read)
         with self.assertRaisesRegex(RegisterDataError, "outside the PRO integer register range"):
             await async_read_pm335_measurements(read, identity)
-        with self.assertRaisesRegex(RegisterDataError, "outside the PRO integer register range"):
-            await async_read_pm335_measurement_group(read, identity, group="priority")
+
+    async def test_detects_mixed_pro_formats_in_the_same_detail_poll(self):
+        for analog_float, energy_float in ((True, False), (False, True), (True, True)):
+            with self.subTest(analog_float=analog_float, energy_float=energy_float):
+                registers = _fixture()
+                if analog_float:
+                    registers[14468, 2] = _floats(50.01)
+                    registers[14336, 2] = _floats(-0.789)
+                    registers[14338, 6] = _floats(-0.3, 0.915, -0.92)
+                if energy_float:
+                    registers[14720, 4] = _floats(1234.5, 0)
+
+                async def read(address, count):
+                    return registers[address, count]
+
+                identity = await async_read_pm335_identity(read)
+                detail = await async_read_pm335_measurement_group(
+                    read, identity, group="detail", phases=()
+                )
+                self.assertEqual(detail.analog_format, "float" if analog_float else "integer")
+                self.assertEqual(detail.energy_format, "float" if energy_float else "integer")
+                self.assertAlmostEqual(detail.values["frequency", None], 50.01, places=4)
+                self.assertEqual(
+                    detail.values["energy_import", None], 1234.5 if energy_float else 1234.567
+                )
+
+                priority = await async_read_pm335_measurement_group(
+                    read, identity, group="priority", analog_format=detail.analog_format
+                )
+                self.assertAlmostEqual(priority.values["power", None], -789.0, places=3)
+
+    async def test_keeps_independently_valid_measurements_when_one_format_is_unknown(self):
+        registers = _fixture()
+        registers[14720, 4] = _floats(0.001, 0)
+
+        async def read(address, count):
+            return registers[address, count]
+
+        identity = await async_read_pm335_identity(read)
+        reading = await async_read_pm335_measurement_group(
+            read, identity, group="detail", phases=()
+        )
+        self.assertEqual(reading.values["reactive_power", None], -300.0)
+        self.assertEqual(reading.values["energy_export", None], 0.0)
+        self.assertNotIn(("energy_import", None), reading.values)
+        self.assertEqual(reading.analog_format, "integer")
+        self.assertIsNone(reading.energy_format)
+
+        registers[14468, 2] = _words(0)
+        registers[14720, 4] = _words(50_000, 0)
+        reading = await async_read_pm335_measurement_group(
+            read, identity, group="detail", phases=()
+        )
+        self.assertEqual(
+            reading.values, {("energy_import", None): 50.0, ("energy_export", None): 0.0}
+        )
+        self.assertIsNone(reading.analog_format)
+        self.assertEqual(reading.energy_format, "integer")
+
+    async def test_corroborates_float_energy_against_compact_counter_when_supported(self):
+        registers = _fixture()
+        registers[46257, 2] = [4, 3]
+        registers[14720, 4] = _floats(12.5, 0)
+        registers[287, 4] = [2500, 1, 0, 0]
+        calls = []
+
+        async def read(address, count):
+            calls.append((address, count))
+            return registers[address, count]
+
+        identity = await async_read_pm335_identity(read)
+        calls.clear()
+        reading = await async_read_pm335_measurement_group(
+            read, identity, group="detail", phases=()
+        )
+        self.assertEqual(
+            calls, [(14468, 2), (14338, 6), (14720, 4), (287, 4), (14720, 4), (287, 4)]
+        )
+        self.assertEqual(reading.values["energy_import", None], 12.5)
+        self.assertEqual(reading.energy_format, "float")
+
+        registers[287, 4] = [1250, 0, 0, 0]
+        reading = await async_read_pm335_measurement_group(
+            read, identity, group="detail", phases=()
+        )
+        self.assertNotIn(("energy_import", None), reading.values)
+        self.assertEqual(reading.values["reactive_power", None], -300.0)
 
     async def test_pmu_reads_analog_values_without_requesting_energy(self):
         registers = _fixture(model=23000)

@@ -11,6 +11,7 @@ from custom_components.sw_satec_modbus.config_model import (
     plan_import,
     polling_options,
     serial_matches,
+    stored_polling_options,
     visible_import_issues,
 )
 from custom_components.sw_satec_modbus.workbook import MeterRow
@@ -70,9 +71,9 @@ class ConfigModelTests(unittest.TestCase):
         self.assertEqual(candidates["2"].data["profile"], "pm175")
         self.assertEqual(candidates["4"].data["profile"], "em133")
         self.assertEqual(candidates["3"].data["profile"], "pm335")
-        self.assertFalse(candidates["3"].data["integer_format_confirmed"])
+        self.assertNotIn("integer_format_confirmed", candidates["3"].data)
         self.assertEqual(candidates["12"].data["profile"], "pm335_pro")
-        self.assertFalse(candidates["12"].data["integer_format_confirmed"])
+        self.assertNotIn("integer_format_confirmed", candidates["12"].data)
         self.assertEqual(candidates["11"].data["profile"], "pm174")
 
     def test_repeat_import_keeps_existing_units_and_other_endpoints_out(self):
@@ -101,14 +102,34 @@ class ConfigModelTests(unittest.TestCase):
         with self.assertRaises(ConfigurationError):
             gateway_data({"name": title, "host": data["host"], "port": 502.5})
 
-    def test_legacy_polling_options_keep_priority_interval(self):
+    def test_legacy_polling_options_use_safe_defaults(self):
         self.assertEqual(
-            polling_options({"scan_interval": 45}),
-            {"scan_interval": 45, "detail_scan_interval": 300},
+            stored_polling_options({"scan_interval": 45}),
+            {"power_scan_interval": 300, "detail_scan_interval": 300},
         )
         self.assertEqual(
-            polling_options({"scan_interval": 45, "detail_scan_interval": 600.0}),
-            {"scan_interval": 45, "detail_scan_interval": 600},
+            stored_polling_options({"scan_interval": 900, "detail_scan_interval": 600.0}),
+            {"power_scan_interval": 300, "detail_scan_interval": 600},
+        )
+        self.assertEqual(
+            stored_polling_options({"power_scan_interval": 30, "detail_scan_interval": 120}),
+            {"power_scan_interval": 30, "detail_scan_interval": 300},
+        )
+
+    def test_short_normal_interval_is_available_for_total_active_power(self):
+        self.assertEqual(
+            polling_options({"power_scan_interval": 5.0, "detail_scan_interval": 300}),
+            {"power_scan_interval": 5, "detail_scan_interval": 300},
+        )
+        with self.assertRaises(ConfigurationError) as detail_error:
+            polling_options({"power_scan_interval": 5, "detail_scan_interval": 299})
+        self.assertEqual(detail_error.exception.field, "detail_scan_interval")
+        with self.assertRaises(ConfigurationError) as power_error:
+            polling_options({"power_scan_interval": 4, "detail_scan_interval": 300})
+        self.assertEqual(power_error.exception.field, "power_scan_interval")
+        self.assertEqual(
+            stored_polling_options({"power_scan_interval": True, "detail_scan_interval": 301}),
+            {"power_scan_interval": 300, "detail_scan_interval": 301},
         )
 
     def test_fast_poll_settings_convert_minutes_to_seconds(self):

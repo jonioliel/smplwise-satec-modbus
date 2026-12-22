@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -13,8 +14,10 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.typing import UNDEFINED, UndefinedType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .config_model import serial_matches
@@ -122,8 +125,9 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Register one meter device with optional phase child devices."""
+    """Register total and phase measurements on the physical meter."""
     registry = dr.async_get(hass)
+    entity_registry = er.async_get(hass)
     for coordinator in entry.runtime_data.meters:
         subentry_id = coordinator.subentry.subentry_id
         meter_info = dr.DeviceInfo(
@@ -139,6 +143,7 @@ async def async_setup_entry(
             device_info=meter_info,
         )
         coordinator.parent_device_id = parent.id
+        _async_move_phase_entities(registry, entity_registry, entry.entry_id, coordinator)
         totals = _INSTANTANEOUS_TOTAL_SENSORS
         if coordinator.profile not in POWER_ONLY_MODELS:
             totals += _TOTAL_ENERGY_SENSORS
@@ -154,24 +159,71 @@ async def async_setup_entry(
             )
         else:
             for phase in coordinator.phases:
-                phase_info = dr.ChildDeviceInfo(
-                    identifiers={(DOMAIN, f"{coordinator.parent_identifier[1]}:l{phase}")},
-                    name=f"L{phase}",
-                    parent_device_id=parent.id,
-                )
                 entities.extend(
-                    MeterMeasurement(coordinator, description, phase_info, phase)
+                    MeterMeasurement(coordinator, description, meter_info, phase)
                     for description in _PHASE_SENSORS + _POWER_SENSORS
                 )
                 if coordinator.profile in _PHASE_IMPORT_MODELS:
                     entities.append(
-                        MeterMeasurement(coordinator, _PHASE_ENERGY_IMPORT, phase_info, phase)
+                        MeterMeasurement(coordinator, _PHASE_ENERGY_IMPORT, meter_info, phase)
                     )
                 if coordinator.profile in _PHASE_EXPORT_MODELS:
                     entities.append(
-                        MeterMeasurement(coordinator, _PHASE_ENERGY_EXPORT, phase_info, phase)
+                        MeterMeasurement(coordinator, _PHASE_ENERGY_EXPORT, meter_info, phase)
                     )
         async_add_entities(entities, config_subentry_id=subentry_id)
+
+
+@callback
+def _async_move_phase_entities(
+    devices: dr.DeviceRegistry,
+    entities: er.EntityRegistry,
+    entry_id: str,
+    coordinator: MeterCoordinator,
+) -> None:
+    """Move existing registry entries, including disabled sensors, without renaming them."""
+    parent_id = coordinator.parent_device_id
+    subentry_id = coordinator.subentry.subentry_id
+    for phase in (1, 2, 3):
+        identifier = DOMAIN, f"{coordinator.parent_identifier[1]}:l{phase}"
+        child = devices.async_get_child_device_by_identifier(identifier, entry_id)
+        if (
+            child is None
+            or child.identifiers != {identifier}
+            or child.parent_device_id != parent_id
+            or child.config_subentry_id != subentry_id
+        ):
+            continue
+        # A dashboard or automation can still refer to the old device ID.
+        for sensor in er.async_entries_for_device(
+            entities, child.id, include_disabled_entities=True
+        ):
+            if (
+                sensor.domain != "sensor"
+                or sensor.platform != DOMAIN
+                or sensor.config_entry_id != entry_id
+                or sensor.config_subentry_id != subentry_id
+                or not sensor.unique_id.startswith(f"{subentry_id}:l{phase}:")
+            ):
+                continue
+            entities.async_update_entity(
+                sensor.entity_id,
+                device_id=parent_id,
+                area_id=sensor.area_id or (child.area_id if sensor.entity_name else None),
+                labels=sensor.labels | child.labels,
+                disabled_by=(
+                    er.RegistryEntryDisabler.USER
+                    if child.disabled_by == dr.DeviceEntryDisabler.USER
+                    and sensor.disabled_by == er.RegistryEntryDisabler.DEVICE
+                    else UNDEFINED
+                ),
+            )
+        if (
+            not child.disabled
+            and not (child.name_by_user or child.area_id or child.labels)
+            and not er.async_entries_for_device(entities, child.id, include_disabled_entities=True)
+        ):
+            devices.async_update_child_device(child.id, disabled_by=dr.DeviceEntryDisabler.INTEGRATION)
 
 
 class MeterMeasurement(CoordinatorEntity[MeterCoordinator], SensorEntity):
@@ -184,7 +236,7 @@ class MeterMeasurement(CoordinatorEntity[MeterCoordinator], SensorEntity):
         self,
         coordinator: MeterCoordinator,
         description: MeterSensorDescription,
-        device_info: dr.DeviceInfo | dr.ChildDeviceInfo,
+        device_info: dr.DeviceInfo,
         phase: int | None = None,
     ) -> None:
         super().__init__(coordinator)
@@ -194,6 +246,17 @@ class MeterMeasurement(CoordinatorEntity[MeterCoordinator], SensorEntity):
         location = f"l{phase}" if phase is not None else "total"
         self._attr_unique_id = f"{coordinator.subentry.subentry_id}:{location}:{description.key}"
         self._last_measurement = self.available, self.native_value
+
+    @cached_property
+    def name(self) -> str | UndefinedType | None:
+        """Qualify the translated measurement name with its phase."""
+        name = super().name
+        phase = self._measurement_key[1]
+        if phase is None:
+            return name
+        if not isinstance(name, str):
+            name = self.entity_description.key.replace("_", " ").capitalize()
+        return f"L{phase} {name}"
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -254,7 +317,9 @@ class MeterDiagnostics(CoordinatorEntity[MeterCoordinator], SensorEntity):
             "expected_serial_number": expected,
             "reported_serial_number": serial,
             "serial_matches": matches,
-            "format_confirmation_required": self.coordinator.format_confirmation_required,
+            "format_confirmation_required": False,
+            "analog_format": self.coordinator.analog_format,
+            "energy_format": self.coordinator.energy_format,
             "meter_online": self.coordinator.meter_online,
             "poll_status": self.coordinator.poll_status,
             "last_priority_read": self.coordinator.last_priority_read,

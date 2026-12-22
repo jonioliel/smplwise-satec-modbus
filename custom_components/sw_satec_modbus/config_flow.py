@@ -43,9 +43,10 @@ from homeassistant.helpers.translation import async_get_translations
 
 from .config_model import (
     DEFAULT_PORT,
+    DETAIL_POLL_INTERVAL_RANGE,
     FAST_POLL_DURATION_RANGE,
     FAST_POLL_INTERVAL_RANGE,
-    POLL_INTERVAL_RANGE,
+    POWER_POLL_INTERVAL_RANGE,
     ConfigurationError,
     ImportCandidate,
     SkippedRow,
@@ -56,15 +57,14 @@ from .config_model import (
     plan_import,
     polling_options,
     serial_matches,
+    stored_polling_options,
     visible_import_issues,
     workbook_source,
 )
 from .const import (
     DEFAULT_DETAIL_SCAN_INTERVAL,
-    DEFAULT_SCAN_INTERVAL,
+    DEFAULT_POWER_SCAN_INTERVAL,
     DOMAIN,
-    INTEGER_FORMAT_CONFIRMATION,
-    INTEGER_FORMAT_MODELS,
     MODEL_NAMES,
     SUBENTRY_METER,
 )
@@ -87,12 +87,12 @@ _GATEWAY_FIELDS = {
     probatio.Required("port", default=DEFAULT_PORT): _number(1, 65535),
 }
 _POLLING_FIELDS = {
-    probatio.Required("scan_interval", default=DEFAULT_SCAN_INTERVAL): _number(
-        *POLL_INTERVAL_RANGE
+    probatio.Required("power_scan_interval", default=DEFAULT_POWER_SCAN_INTERVAL): _number(
+        *POWER_POLL_INTERVAL_RANGE
     ),
     probatio.Required(
         "detail_scan_interval", default=DEFAULT_DETAIL_SCAN_INTERVAL
-    ): _number(*POLL_INTERVAL_RANGE),
+    ): _number(*DETAIL_POLL_INTERVAL_RANGE),
 }
 _FAST_POLL_FIELDS = {
     probatio.Required("interval_seconds", default=5): _number(*FAST_POLL_INTERVAL_RANGE),
@@ -115,7 +115,6 @@ _METER_SCHEMA = probatio.Schema(
         probatio.Optional("physical_serial"): TextSelector(),
         probatio.Optional("route"): TextSelector(),
         probatio.Optional("channel"): _number(1, 247),
-        probatio.Optional(INTEGER_FORMAT_CONFIRMATION, default=False): BooleanSelector(),
         probatio.Optional("test_connection", default=False): BooleanSelector(),
     }
 )
@@ -326,10 +325,6 @@ class _WorkbookFlow(ConfigEntryBaseFlow):
                 errors["base"] = "import_changed"
             else:
                 selected = [dict(candidates[key].data) for key in dict.fromkeys(chosen)]
-                if user_input.get(INTEGER_FORMAT_CONFIRMATION) is True:
-                    for meter in selected:
-                        if meter["profile"] in INTEGER_FORMAT_MODELS:
-                            meter[INTEGER_FORMAT_CONFIRMATION] = True
                 if selected and user_input.get("test_connection"):
                     try:
                         await _probe_meter(self.hass, self._gateway(), selected[0])
@@ -360,13 +355,6 @@ class _WorkbookFlow(ConfigEntryBaseFlow):
                 ),
                 probatio.Optional("test_connection", default=False): BooleanSelector(),
             }
-            if any(
-                candidate.data["profile"] in INTEGER_FORMAT_MODELS
-                for candidate in candidates.values()
-            ):
-                schema[probatio.Optional(INTEGER_FORMAT_CONFIRMATION, default=False)] = (
-                    BooleanSelector()
-                )
             if user_input is not None:
                 user_input = {
                     **user_input,
@@ -601,20 +589,21 @@ class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         errors = {}
+        current_options = stored_polling_options(self.config_entry.options)
         if user_input is not None:
             try:
-                options = polling_options({**self.config_entry.options, **user_input})
+                options = polling_options({**current_options, **user_input})
             except ConfigurationError as err:
                 errors[err.field] = err.code
             else:
-                return self.async_create_entry(
-                    title="", data={**self.config_entry.options, **options}
-                )
+                updated_options = {**self.config_entry.options, **options}
+                updated_options.pop("scan_interval", None)
+                return self.async_create_entry(title="", data=updated_options)
         return self.async_show_form(
             step_id="polling",
             data_schema=self.add_suggested_values_to_schema(
                 _POLLING_SCHEMA,
-                user_input if user_input is not None else self.config_entry.options,
+                user_input if user_input is not None else current_options,
             ),
             errors=errors,
             last_step=True,
@@ -623,7 +612,7 @@ class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
     async def async_step_start_fast_poll(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Start or replace temporary priority polling for selected meters."""
+        """Start or replace temporary total active power polling for selected meters."""
         return self._fast_poll_form("start_fast_poll", user_input)
 
     async def async_step_stop_fast_poll(
@@ -665,7 +654,13 @@ class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
                     errors[err.field] = err.code
                 else:
                     runtime.start_fast_poll(selected, interval, duration)
-                    return self.async_abort(reason="fast_poll_started")
+                    return self.async_abort(
+                        reason="fast_poll_started",
+                        description_placeholders={
+                            "interval_seconds": str(interval),
+                            "duration_minutes": str(duration // 60),
+                        },
+                    )
             else:
                 runtime.stop_fast_poll(selected)
                 return self.async_abort(reason="fast_poll_stopped")

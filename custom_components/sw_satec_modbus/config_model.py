@@ -11,16 +11,20 @@ from typing import Any
 
 from .const import (
     DEFAULT_DETAIL_SCAN_INTERVAL,
-    INTEGER_FORMAT_CONFIRMATION,
-    INTEGER_FORMAT_MODELS,
+    DEFAULT_POWER_SCAN_INTERVAL,
     MODEL_NAMES,
 )
 from .workbook import MeterRow
 
 DEFAULT_PORT = 502
-POLL_INTERVAL_RANGE = (5, 3600)
+POWER_POLL_INTERVAL_RANGE = (5, 3600)
+DETAIL_POLL_INTERVAL_RANGE = (300, 3600)
 FAST_POLL_INTERVAL_RANGE = (1, 3600)
 FAST_POLL_DURATION_RANGE = (1, 1440)
+_POLLING_SETTINGS = {
+    "power_scan_interval": (DEFAULT_POWER_SCAN_INTERVAL, POWER_POLL_INTERVAL_RANGE),
+    "detail_scan_interval": (DEFAULT_DETAIL_SCAN_INTERVAL, DETAIL_POLL_INTERVAL_RANGE),
+}
 
 _WORKBOOK_PROFILES = {
     **{
@@ -113,21 +117,24 @@ def gateway_data(values: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     }
 
 
-def scan_interval(values: Mapping[str, Any]) -> int:
-    """Return the priority polling interval in seconds."""
-    return _integer(values, "scan_interval", *POLL_INTERVAL_RANGE)
+def polling_options(
+    values: Mapping[str, Any], *, use_default_for_invalid: bool = False
+) -> dict[str, int]:
+    """Validate the normal total active power and other measurement intervals."""
+    options = {}
+    for field, (default, limits) in _POLLING_SETTINGS.items():
+        try:
+            options[field] = _integer(values, field, *limits) if field in values else default
+        except ConfigurationError:
+            if not use_default_for_invalid:
+                raise
+            options[field] = default
+    return options
 
 
-def polling_options(values: Mapping[str, Any]) -> dict[str, int]:
-    """Validate the gateway's priority and detail polling settings."""
-    return {
-        "scan_interval": scan_interval(values),
-        "detail_scan_interval": (
-            _integer(values, "detail_scan_interval", *POLL_INTERVAL_RANGE)
-            if "detail_scan_interval" in values
-            else DEFAULT_DETAIL_SCAN_INTERVAL
-        ),
-    }
+def stored_polling_options(values: Mapping[str, Any]) -> dict[str, int]:
+    """Use safe defaults for old or invalid stored settings without rewriting them."""
+    return polling_options(values, use_default_for_invalid=True)
 
 
 def fast_poll_settings(values: Mapping[str, Any]) -> tuple[int, int]:
@@ -171,8 +178,6 @@ def meter_data(values: Mapping[str, Any]) -> dict[str, Any]:
             else None
         ),
     }
-    if profile in INTEGER_FORMAT_MODELS:
-        data[INTEGER_FORMAT_CONFIRMATION] = values.get(INTEGER_FORMAT_CONFIRMATION) is True
     return data
 
 

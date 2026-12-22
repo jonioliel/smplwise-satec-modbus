@@ -149,7 +149,7 @@ class TestBfmProfiles(IsolatedAsyncioTestCase):
         self.assertNotIn(("voltage", 1), values)
         self.assertNotIn(("voltage", 3), values)
 
-    async def test_priority_requests_only_total_active_power_and_energy(self) -> None:
+    async def test_priority_requests_only_total_active_power(self) -> None:
         reader = FakeReader()
         identity = await async_read_bfm_ii_identity(reader.read)
         full = await async_read_electrical_measurements(reader.read, identity, phases=(2,))
@@ -158,21 +158,14 @@ class TestBfmProfiles(IsolatedAsyncioTestCase):
         priority = await async_read_measurement_group(
             reader.read, identity, phases=(2,), group="priority"
         )
-        self.assertEqual(reader.calls, [(14336, 2), (14720, 4)])
-        self.assertEqual(
-            priority,
-            {
-                ("power", None): -70_000,
-                ("energy_import", None): 98_765_432.1,
-                ("energy_export", None): 5.5,
-            },
-        )
+        self.assertEqual(reader.calls, [(14336, 2)])
+        self.assertEqual(priority, {("power", None): -70_000})
 
         reader.calls.clear()
         detail = await async_read_measurement_group(
             reader.read, identity, phases=(2,), group="detail"
         )
-        self.assertEqual(reader.calls, [(14338, 6), (14468, 2), (13952, 34)])
+        self.assertEqual(reader.calls, [(14338, 6), (14468, 2), (14720, 4), (13952, 34)])
         self.assertEqual(detail["power", 2], 2000)
         self.assertTrue(priority.keys().isdisjoint(detail))
         self.assertEqual(priority | detail, full)
@@ -404,10 +397,15 @@ class TestPm135ehProfile(IsolatedAsyncioTestCase):
 
         reader.calls.clear()
         priority = await async_read_measurement_group(reader.read, identity, group="priority")
-        self.assertEqual(reader.calls, [(14336, 2), (14720, 4)])
+        self.assertEqual(reader.calls, [(14336, 2)])
+        self.assertEqual(priority, {("power", None): -78_125})
+
         reader.calls.clear()
         detail = await async_read_measurement_group(reader.read, identity, group="detail")
-        self.assertEqual(reader.calls, [(14338, 6), (14468, 2), (13952, 36), (14848, 6)])
+        self.assertEqual(
+            reader.calls, [(14338, 6), (14468, 2), (14720, 4), (13952, 36), (14848, 6)]
+        )
+        self.assertEqual(detail["energy_import", None], 87_654.25)
         self.assertEqual(detail["energy_import", 2], 192.5)
         self.assertTrue(priority.keys().isdisjoint(detail))
         self.assertEqual(priority | detail, values)

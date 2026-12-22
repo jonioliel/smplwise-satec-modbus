@@ -97,6 +97,7 @@ class MeterIdentity:
     supports_energy: bool = True
     power_decimals: int = 0
     model_name_override: str | None = None
+    energy_roll_setting: int | None = None
 
     @property
     def model_name(self) -> str:
@@ -362,9 +363,12 @@ async def async_read_measurement_group(
     *,
     phases: tuple[int, ...] = (1, 2, 3),
     group: MeasurementGroup,
+    frequency_words: Sequence[int] | None = None,
 ) -> Measurements:
-    """Read total active power and kWh, or the remaining electrical readings."""
-    return await _async_read_measurements(read, identity, phases=phases, group=group)
+    """Read total active power, or energy and the remaining electrical readings."""
+    return await _async_read_measurements(
+        read, identity, phases=phases, group=group, frequency_words=frequency_words
+    )
 
 
 async def _async_read_measurements(
@@ -373,6 +377,7 @@ async def _async_read_measurements(
     *,
     phases: tuple[int, ...],
     group: MeasurementGroup | None,
+    frequency_words: Sequence[int] | None = None,
 ) -> Measurements:
     if any(type(phase) is not int or phase not in (1, 2, 3) for phase in phases):
         raise ValueError("Phases must be numbered 1, 2 or 3")
@@ -402,7 +407,11 @@ async def _async_read_measurements(
         values["power", None] = signed(total, 0) * power_multiplier
     if group != "priority":
         detail = total[2 - total_offset :]
-        frequency = await _read_words(read, _FREQUENCY, 2)
+        frequency = (
+            frequency_words
+            if frequency_words is not None
+            else await _read_words(read, _FREQUENCY, 2)
+        )
         values.update(
             {
                 ("reactive_power", None): signed(detail, 0) * power_multiplier,
@@ -411,7 +420,7 @@ async def _async_read_measurements(
                 ("frequency", None): unsigned(frequency, 0) / frequency_divisor,
             }
         )
-    if group != "detail" and identity.supports_energy:
+    if group != "priority" and identity.supports_energy:
         energy = await _read_words(read, _TOTAL_ENERGY, 4)
         values["energy_import", None] = _energy_kwh(energy, 0, _TOTAL_ENERGY, identity)
         values["energy_export", None] = _energy_kwh(energy, 2, _TOTAL_ENERGY, identity)

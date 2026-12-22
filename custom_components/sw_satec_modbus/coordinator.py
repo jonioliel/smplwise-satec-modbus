@@ -30,13 +30,10 @@ from .advanced_profiles import (
     async_read_em920_identity,
     async_read_pm180_identity,
 )
-from .config_model import serial_matches
+from .config_model import serial_matches, stored_polling_options
 from .const import (
-    DEFAULT_DETAIL_SCAN_INTERVAL,
-    DEFAULT_SCAN_INTERVAL,
+    AUTO_FORMAT_MODELS,
     DOMAIN,
-    INTEGER_FORMAT_CONFIRMATION,
-    INTEGER_FORMAT_MODELS,
     MODEL_NAMES,
     SUBENTRY_METER,
 )
@@ -217,9 +214,10 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
         self.subentry = subentry
         self.unit = unit
         self.profile = subentry.data["profile"]
-        self.format_confirmation_required = self.profile in INTEGER_FORMAT_MODELS and (
-            subentry.data.get(INTEGER_FORMAT_CONFIRMATION) is not True
-        )
+        self.analog_format: str | None = None
+        self.energy_format: str | None = None
+        self._auto_format = self.profile in AUTO_FORMAT_MODELS
+        self._format_pending = self._auto_format
         self.phases = tuple(range(1, subentry.data["phases"] + 1))
         self.gateway_device_id = gateway_device_id
         self.parent_identifier = (DOMAIN, f"meter:{subentry.subentry_id}")
@@ -236,26 +234,21 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
             "priority": {},
             "detail": {},
         }
-        self._read_group = (
-            async_read_pm335_measurement_group
-            if self.profile in INTEGER_FORMAT_MODELS
-            else async_read_measurement_group
-        )
 
     @property
     def detail_enabled(self) -> bool:
-        """Detail polling requires a verified identity and measurement format."""
-        return self._identity is not None and not self.format_confirmation_required
+        """Detail polling requires a verified identity."""
+        return self._identity is not None
 
     @property
     def poll_status(self) -> str:
         """Report the current availability reason without logging raw errors."""
         if self.priority.error is not None:
             return self.priority.error
-        if self.meter_online and self.format_confirmation_required:
-            return "format_confirmation_required"
         if self.detail.error is not None:
             return self.detail.error
+        if self.meter_online and self._format_pending:
+            return "format_detection_pending"
         return "ok" if self.last_priority_read is not None else "waiting"
 
     @property
@@ -288,8 +281,9 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
     async def async_request_refresh(self) -> None:
         """Bring both groups forward through the gateway queue."""
         now = self.hass.loop.time()
-        for slot in (self.priority, self.detail):
-            slot.requested_at = min(slot.requested_at, now)
+        self.priority.requested_at = min(self.priority.requested_at, now)
+        if self.detail.finished_at is None or now >= self.detail.finished_at + self.detail.interval:
+            self.detail.requested_at = min(self.detail.requested_at, now)
         self._wake()
 
     async def async_poll(self, group: MeasurementGroup) -> None:
@@ -309,10 +303,31 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
             # Old values were decoded against a different identity or scale.
             self._values["priority"] = {}
             self._values["detail"] = {}
+            self.analog_format = self.energy_format = None
 
         try:
-            if not self.format_confirmation_required:
-                self._values[group] = await self._read_group(
+            if self._auto_format:
+                reading = await async_read_pm335_measurement_group(
+                    reader,
+                    identity,
+                    phases=self.phases,
+                    group=group,
+                    analog_format=self.analog_format,
+                    known_energy_format=self.energy_format,
+                )
+                if group == "detail":
+                    if self.analog_format != reading.analog_format:
+                        self._values["priority"] = {}
+                        if reading.analog_format is not None:
+                            self.priority.requested_at = self.hass.loop.time()
+                    self.analog_format = reading.analog_format
+                    self.energy_format = reading.energy_format
+                    self._format_pending = (
+                        reading.analog_format is None or reading.energy_format is None
+                    )
+                self._values[group] = reading.values
+            else:
+                self._values[group] = await async_read_measurement_group(
                     reader, identity, phases=self.phases, group=group
                 )
         except Exception as err:
@@ -329,7 +344,7 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
         if slot.failures:
             _LOGGER.info("%s readings recovered for %s", group.capitalize(), self.name)
         slot.finish(self.hass.loop.time())
-        if not self.format_confirmation_required:
+        if self._values[group]:
             slot.last_read = datetime.now(UTC).isoformat(timespec="seconds")
         self.meter_online = True
         self._async_publish()
@@ -361,6 +376,8 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
         self._identity = None
         self._values["priority"] = {}
         self._values["detail"] = {}
+        self.analog_format = self.energy_format = None
+        self._format_pending = self._auto_format
         self.meter_online = False
 
     @callback
@@ -422,10 +439,9 @@ class GatewayRuntime:
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
         self.entry = entry
-        self.interval = entry.options.get("scan_interval", DEFAULT_SCAN_INTERVAL)
-        self.detail_interval = entry.options.get(
-            "detail_scan_interval", DEFAULT_DETAIL_SCAN_INTERVAL
-        )
+        options = stored_polling_options(entry.options)
+        self.interval = options["power_scan_interval"]
+        self.detail_interval = options["detail_scan_interval"]
         self._wake = asyncio.Event()
         self._poll_task: asyncio.Task[None] | None = None
         registry = dr.async_get(hass)

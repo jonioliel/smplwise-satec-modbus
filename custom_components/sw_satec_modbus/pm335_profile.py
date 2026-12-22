@@ -1,4 +1,8 @@
-"""Read-only native integer profiles for SATEC PRO devices."""
+"""Read-only measurement profiles for SATEC PRO devices."""
+
+from dataclasses import dataclass, replace
+
+from .pro_energy import decode_pro_energy_values, detect_pro_energy_format
 
 from .profiles import (
     MeasurementGroup,
@@ -8,6 +12,9 @@ from .profiles import (
     RegisterReader,
     UnsupportedMeterError,
     _FREQUENCY,
+    _PHASE_IMPORT_ENERGY,
+    _TOTAL_ENERGY,
+    _float32,
     _read_identification,
     _read_pt_ratio,
     _read_words,
@@ -33,14 +40,26 @@ _EM235_MODEL_ID = 13250
 _PM17X_PRO_MODEL_ID = 17550
 _CURRENT_INPUT_RANGE = 46116
 _PT_RATIO = 46209
+_ENERGY_ROLL = 46257
 _ENERGY_DECIMALS = 46258
+_COMPACT_ENERGY = 287
 _PMU_PRO_MODEL_ID = 23000
 _PMU_PRO_REGISTER_FORMAT = 246
 _MAX_FREQUENCY_HZ = 100
+_MIN_DETECTION_FREQUENCY_HZ = 1
 _INTEGER_RANGE_ERROR = (
     "Frequency or power factor is outside the PRO integer register range. "
     "Verify that 32-bit analog and energy formats are Integer in PAS."
 )
+
+
+@dataclass(frozen=True, slots=True)
+class ProReadings:
+    """Independently validated analog and energy readings for one group."""
+
+    values: Measurements
+    analog_format: str | None
+    energy_format: str | None
 
 
 async def async_read_pm335_identity(read: RegisterReader) -> MeterIdentity:
@@ -87,7 +106,9 @@ async def _read_pro_identity(
             f"Expected {supported} A current inputs, received {current_range} A"
         )
     pt_ratio_tenths = await _read_pt_ratio(read, _PT_RATIO)
-    (energy_decimals,) = await _read_words(read, _ENERGY_DECIMALS, 1)
+    roll_setting, energy_decimals = await _read_words(read, _ENERGY_ROLL, 2)
+    if not 0 <= roll_setting <= 5:
+        raise RegisterDataError(f"Register {_ENERGY_ROLL}: invalid energy roll value")
     if not 0 <= energy_decimals <= 3:
         raise RegisterDataError(f"Register {_ENERGY_DECIMALS}: invalid energy decimal places")
     return MeterIdentity(
@@ -95,6 +116,7 @@ async def _read_pro_identity(
         pt_ratio_tenths,
         phase_energy_enabled=True,
         energy_decimals=energy_decimals,
+        energy_roll_setting=roll_setting,
     )
 
 
@@ -113,19 +135,88 @@ async def async_read_pm335_measurement_group(
     *,
     phases: tuple[int, ...] = (1, 2, 3),
     group: MeasurementGroup,
-) -> Measurements:
-    """Read one group with a live check of the PRO integer analog readings."""
-    if group == "priority":
-        # The PRO format setting is configured in PAS. Keep the frequency
-        # sanity check on the priority path without publishing a new Hz reading.
-        frequency = await _read_words(read, _FREQUENCY, 2)
-        if _uint32(frequency, 0) > _MAX_FREQUENCY_HZ * 100:
-            raise RegisterDataError(_INTEGER_RANGE_ERROR)
-
-    values = await async_read_measurement_group(read, identity, phases=phases, group=group)
+    analog_format: str | None = None,
+    known_energy_format: str | None = None,
+) -> ProReadings:
+    """Identify the analog and energy wire formats without changing the meter."""
+    frequency = None
     if group == "detail":
-        _validate_integer_detail(values, phases)
-    return values
+        frequency = await _read_words(read, _FREQUENCY, 2)
+        analog_format = _detect_analog_format(frequency)
+    values = {}
+    if analog_format is not None:
+        analog_identity = replace(
+            identity, analog_float=analog_format == "float", supports_energy=False
+        )
+        values = await async_read_measurement_group(
+            read, analog_identity, phases=phases, group=group, frequency_words=frequency
+        )
+        if group == "detail":
+            _validate_integer_detail(values, phases)
+
+    energy_format = None
+    if group == "detail":
+        energy, energy_format = await _async_read_pro_energy(
+            read, identity, _TOTAL_ENERGY, 4, known_format=known_energy_format
+        )
+        for key, value in zip(("energy_import", "energy_export"), energy, strict=True):
+            if value is not None:
+                values[key, None] = value
+    if group == "detail" and phases:
+        energy, _phase_energy_format = await _async_read_pro_energy(
+            read, identity, _PHASE_IMPORT_ENERGY, 2 * max(phases)
+        )
+        for phase in phases:
+            if (value := energy[phase - 1]) is not None:
+                values["energy_import", phase] = value
+    return ProReadings(values, analog_format, energy_format)
+
+
+def _detect_analog_format(frequency: tuple[int, ...]) -> str | None:
+    """Find the sole encoding that yields a valid nonzero line frequency."""
+    integer_hz = _uint32(frequency, 0) / 100
+    try:
+        float_hz = _float32(frequency, 0)
+    except RegisterDataError:
+        return None
+    integer_match = _MIN_DETECTION_FREQUENCY_HZ <= integer_hz <= _MAX_FREQUENCY_HZ
+    float_match = _MIN_DETECTION_FREQUENCY_HZ <= float_hz <= _MAX_FREQUENCY_HZ
+    if integer_match == float_match:
+        return None
+    return "integer" if integer_match else "float"
+
+
+async def _async_read_pro_energy(
+    read: RegisterReader,
+    identity: MeterIdentity,
+    address: int,
+    count: int,
+    *,
+    known_format: str | None = None,
+) -> tuple[tuple[float | None, ...], str | None]:
+    """Validate the native counter encoding independently of the analog data."""
+    words = await _read_words(read, address, count)
+    roll = identity.energy_roll_setting
+    decimals = identity.energy_decimals
+    energy_format = detect_pro_energy_format(words, decimals, roll_setting=roll)
+    if (
+        energy_format == "float"
+        and known_format != energy_format
+        and address == _TOTAL_ENERGY
+        and roll is not None
+        and roll <= 4
+    ):
+        # The compact counters can corroborate the engineering unit for
+        # Float32 on meters whose rollover fits their eight-digit range.
+        before = await _read_words(read, _COMPACT_ENERGY, count)
+        words = await _read_words(read, address, count)
+        after = await _read_words(read, _COMPACT_ENERGY, count)
+        energy_format = detect_pro_energy_format(
+            words, decimals, roll_setting=roll, compact_before=before, compact_after=after
+        )
+    return decode_pro_energy_values(
+        words, decimals, energy_format=energy_format, roll_setting=roll
+    ), energy_format
 
 
 def _validate_integer_detail(values: Measurements, phases: tuple[int, ...]) -> None:
