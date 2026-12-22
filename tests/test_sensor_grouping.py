@@ -18,6 +18,7 @@ class SensorGroupingTests(unittest.IsolatedAsyncioTestCase):
             profile="pm335_pro",
             phases=(1, 2),
             last_update_success=True,
+            export_energy_enabled=True,
             data=None,
         )
         entry = SimpleNamespace(entry_id="entry", runtime_data=SimpleNamespace(meters=[meter]))
@@ -53,6 +54,7 @@ class SensorGroupingTests(unittest.IsolatedAsyncioTestCase):
             lambda identifier, _: phase_device if identifier == phase_identifier else None
         )
         entities = Mock()
+        entities.async_get_entity_id.return_value = None
         add_entities = Mock()
 
         with (
@@ -86,4 +88,32 @@ class SensorGroupingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sensors[old_entity.unique_id].name, "L1 Voltage")
         self.assertEqual(sensors["meter:l2:voltage"].name, "L2 Voltage")
         self.assertIn("meter:total:power", sensors)
+
+    async def test_export_policy_restores_only_entities_disabled_by_that_policy(self):
+        from custom_components.sw_satec_modbus import sensor
+
+        registry = Mock()
+        entity_id = "sensor.old_returned_energy"
+        unique_id = "meter:total:energy_export"
+        registry.async_get_entity_id.return_value = entity_id
+        entry = SimpleNamespace(options={}, disabled_by=None)
+        registry.async_get.return_value = entry
+        disabler = sensor.er.RegistryEntryDisabler
+
+        sensor._async_apply_export_policy(registry, unique_id, False)
+        registry.async_get_entity_id.assert_called_once_with("sensor", sensor.DOMAIN, unique_id)
+        registry.async_update_entity.assert_called_once_with(entity_id, disabled_by=disabler.INTEGRATION)
+        marker = registry.async_update_entity_options.call_args.args[2]
+
+        registry.async_update_entity.reset_mock()
+        entry.options = {sensor.DOMAIN: marker}
+        entry.disabled_by = disabler.INTEGRATION
+        sensor._async_apply_export_policy(registry, unique_id, True)
+        registry.async_update_entity.assert_called_once_with(entity_id, disabled_by=None)
+        registry.async_update_entity_options.assert_called_with(entity_id, sensor.DOMAIN, None)
+
+        registry.async_update_entity.reset_mock()
+        entry.disabled_by = disabler.USER
+        sensor._async_apply_export_policy(registry, unique_id, True)
+        registry.async_update_entity.assert_not_called()
 

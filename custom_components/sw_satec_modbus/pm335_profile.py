@@ -137,6 +137,7 @@ async def async_read_pm335_measurement_group(
     group: MeasurementGroup,
     analog_format: str | None = None,
     known_energy_format: str | None = None,
+    read_energy_export: bool = True,
 ) -> ProReadings:
     """Identify the analog and energy wire formats without changing the meter."""
     frequency = None
@@ -156,10 +157,11 @@ async def async_read_pm335_measurement_group(
 
     energy_format = None
     if group == "detail":
+        energy_keys = ("energy_import", "energy_export") if read_energy_export else ("energy_import",)
         energy, energy_format = await _async_read_pro_energy(
-            read, identity, _TOTAL_ENERGY, 4, known_format=known_energy_format
+            read, identity, _TOTAL_ENERGY, 2 * len(energy_keys), known_format=known_energy_format
         )
-        for key, value in zip(("energy_import", "energy_export"), energy, strict=True):
+        for key, value in zip(energy_keys, energy, strict=True):
             if value is not None:
                 values[key, None] = value
     if group == "detail" and phases:

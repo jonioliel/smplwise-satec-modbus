@@ -34,6 +34,8 @@ Each gateway schedules one Modbus poll at a time. Total active power defaults to
 
 In the gateway's options, select **Change polling intervals** to adjust either interval. **Start fast polling** requests a temporary interval for total active power on selected meters for a fixed number of minutes. The override ends automatically or through **Stop fast polling**. The temporary override is cleared if Home Assistant restarts or the gateway reloads.
 
+In the gateway's **Returned energy** options, clear the global checkbox to stop registering and polling returned-energy (export kWh) sensors. Select any individual meters that should still report export. Existing installations retain export by default. Re-enabling the setting keeps existing export entity IDs and history, and restores only entities disabled by this setting. The meter diagnostic reports the effective policy in `energy_export_enabled`.
+
 The **Modbus unit** diagnostic includes `poll_status`, `last_priority_read` for total active power, `last_detail_read` for energy and the other readings, `fast_poll_until` and `fast_poll_interval`. Use these read timestamps to verify freshness even when a measurement remains at the same numeric value. For the PRO profiles with automatic detection, `analog_format` and `energy_format` report the detected formats. `format_detection_pending` indicates that a poll could not determine one or both formats. `communication_error` means a read failed to reach the unit.
 
 ## Pilot checks

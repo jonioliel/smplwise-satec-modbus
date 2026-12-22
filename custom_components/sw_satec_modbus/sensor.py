@@ -68,21 +68,19 @@ _INSTANTANEOUS_TOTAL_SENSORS = _POWER_SENSORS + (
         native_unit_of_measurement="Hz",
     ),
 )
-_TOTAL_ENERGY_SENSORS = (
-    MeterSensorDescription(
-        key="energy_import",
-        translation_key="energy_import",
-        device_class=SensorDeviceClass.ENERGY,
-        state_class=SensorStateClass.TOTAL_INCREASING,
-        native_unit_of_measurement="kWh",
-    ),
-    MeterSensorDescription(
-        key="energy_export",
-        translation_key="energy_export",
-        device_class=SensorDeviceClass.ENERGY,
-        state_class=SensorStateClass.TOTAL_INCREASING,
-        native_unit_of_measurement="kWh",
-    ),
+_TOTAL_ENERGY_IMPORT = MeterSensorDescription(
+    key="energy_import",
+    translation_key="energy_import",
+    device_class=SensorDeviceClass.ENERGY,
+    state_class=SensorStateClass.TOTAL_INCREASING,
+    native_unit_of_measurement="kWh",
+)
+_TOTAL_ENERGY_EXPORT = MeterSensorDescription(
+    key="energy_export",
+    translation_key="energy_export",
+    device_class=SensorDeviceClass.ENERGY,
+    state_class=SensorStateClass.TOTAL_INCREASING,
+    native_unit_of_measurement="kWh",
 )
 _PHASE_ENERGY_IMPORT = MeterSensorDescription(
     key="energy_import",
@@ -118,6 +116,7 @@ _PHASE_IMPORT_MODELS = {
     "pm335_pro",
 }
 _PHASE_EXPORT_MODELS = {"em133", "em133r"}
+_DISABLED_BY_EXPORT_POLICY = "disabled_by_export_policy"
 
 
 async def async_setup_entry(
@@ -144,13 +143,14 @@ async def async_setup_entry(
         )
         coordinator.parent_device_id = parent.id
         _async_move_phase_entities(registry, entity_registry, entry.entry_id, coordinator)
-        totals = _INSTANTANEOUS_TOTAL_SENSORS
-        if coordinator.profile not in POWER_ONLY_MODELS:
-            totals += _TOTAL_ENERGY_SENSORS
         entities: list[SensorEntity] = [
             MeterMeasurement(coordinator, description, meter_info)
-            for description in totals
+            for description in _INSTANTANEOUS_TOTAL_SENSORS
         ]
+        export_entities: list[MeterMeasurement] = []
+        if coordinator.profile not in POWER_ONLY_MODELS:
+            entities.append(MeterMeasurement(coordinator, _TOTAL_ENERGY_IMPORT, meter_info))
+            export_entities.append(MeterMeasurement(coordinator, _TOTAL_ENERGY_EXPORT, meter_info))
         entities.append(MeterDiagnostics(coordinator, meter_info))
         if len(coordinator.phases) == 1:
             entities.extend(
@@ -168,10 +168,37 @@ async def async_setup_entry(
                         MeterMeasurement(coordinator, _PHASE_ENERGY_IMPORT, meter_info, phase)
                     )
                 if coordinator.profile in _PHASE_EXPORT_MODELS:
-                    entities.append(
+                    export_entities.append(
                         MeterMeasurement(coordinator, _PHASE_ENERGY_EXPORT, meter_info, phase)
                     )
+        for sensor in export_entities:
+            _async_apply_export_policy(entity_registry, sensor.unique_id, coordinator.export_energy_enabled)
+        if coordinator.export_energy_enabled:
+            entities.extend(export_entities)
         async_add_entities(entities, config_subentry_id=subentry_id)
+
+
+@callback
+def _async_apply_export_policy(
+    registry: er.EntityRegistry, unique_id: str | None, enabled: bool
+) -> None:
+    """Disable existing export entities and restore only those disabled by this setting."""
+    if unique_id is None or (entity_id := registry.async_get_entity_id("sensor", DOMAIN, unique_id)) is None:
+        return
+    entry = registry.async_get(entity_id)
+    if entry is None:
+        return
+
+    options = dict(entry.options.get(DOMAIN, {}))
+    if enabled:
+        if options.pop(_DISABLED_BY_EXPORT_POLICY, False):
+            if entry.disabled_by == er.RegistryEntryDisabler.INTEGRATION:
+                registry.async_update_entity(entity_id, disabled_by=None)
+            registry.async_update_entity_options(entity_id, DOMAIN, options or None)
+    elif entry.disabled_by is None:
+        options[_DISABLED_BY_EXPORT_POLICY] = True
+        registry.async_update_entity_options(entity_id, DOMAIN, options)
+        registry.async_update_entity(entity_id, disabled_by=er.RegistryEntryDisabler.INTEGRATION)
 
 
 @callback
@@ -320,6 +347,7 @@ class MeterDiagnostics(CoordinatorEntity[MeterCoordinator], SensorEntity):
             "format_confirmation_required": False,
             "analog_format": self.coordinator.analog_format,
             "energy_format": self.coordinator.energy_format,
+            "energy_export_enabled": self.coordinator.export_energy_enabled,
             "meter_online": self.coordinator.meter_online,
             "poll_status": self.coordinator.poll_status,
             "last_priority_read": self.coordinator.last_priority_read,

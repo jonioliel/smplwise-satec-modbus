@@ -44,6 +44,8 @@ from homeassistant.helpers.translation import async_get_translations
 from .config_model import (
     DEFAULT_PORT,
     DETAIL_POLL_INTERVAL_RANGE,
+    EXPORT_ENERGY_ENABLED,
+    EXPORT_ENERGY_METERS,
     FAST_POLL_DURATION_RANGE,
     FAST_POLL_INTERVAL_RANGE,
     POWER_POLL_INTERVAL_RANGE,
@@ -51,12 +53,14 @@ from .config_model import (
     ImportCandidate,
     SkippedRow,
     endpoint_key,
+    export_energy_options,
     fast_poll_settings,
     gateway_data,
     meter_data,
     plan_import,
     polling_options,
     serial_matches,
+    stored_export_energy_options,
     stored_polling_options,
     visible_import_issues,
     workbook_source,
@@ -66,6 +70,7 @@ from .const import (
     DEFAULT_POWER_SCAN_INTERVAL,
     DOMAIN,
     MODEL_NAMES,
+    POWER_ONLY_MODELS,
     SUBENTRY_METER,
 )
 from .coordinator import async_probe_meter
@@ -569,7 +574,7 @@ class MeterSubentryFlow(ConfigSubentryFlow):
 
 
 class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
-    """Import additional workbook rows or configure polling."""
+    """Import workbook rows and configure polling and returned energy."""
 
     def _gateway(self) -> Mapping[str, Any]:
         return self.config_entry.data
@@ -582,7 +587,13 @@ class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
     ) -> ConfigFlowResult:
         return self.async_show_menu(
             step_id="init",
-            menu_options=["upload", "polling", "start_fast_poll", "stop_fast_poll"],
+            menu_options=[
+                "upload",
+                "polling",
+                "export_energy",
+                "start_fast_poll",
+                "stop_fast_poll",
+            ],
         )
 
     async def async_step_polling(
@@ -604,6 +615,65 @@ class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
             data_schema=self.add_suggested_values_to_schema(
                 _POLLING_SCHEMA,
                 user_input if user_input is not None else current_options,
+            ),
+            errors=errors,
+            last_step=True,
+        )
+
+    async def async_step_export_energy(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure returned energy for all meters or selected ones."""
+        entry = self.config_entry
+        meters = sorted(
+            (
+                meter
+                for meter in entry.subentries.values()
+                if meter.subentry_type == SUBENTRY_METER
+                and (profile := meter.data.get("profile")) in MODEL_NAMES
+                and profile not in POWER_ONLY_MODELS
+            ),
+            key=lambda meter: meter.data["unit_id"],
+        )
+        meter_ids = {meter.subentry_id for meter in meters}
+        errors = {}
+        if user_input is not None:
+            try:
+                options = export_energy_options(user_input, meter_ids)
+            except ConfigurationError as err:
+                field = err.field
+                if field == EXPORT_ENERGY_METERS and not meters:
+                    field = "base"
+                errors[field] = err.code
+            else:
+                return self.async_create_entry(
+                    title="", data={**entry.options, **options}
+                )
+
+        schema = {
+            probatio.Required(EXPORT_ENERGY_ENABLED, default=True): BooleanSelector()
+        }
+        if meters:
+            schema[probatio.Optional(EXPORT_ENERGY_METERS, default=[])] = SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        {
+                            "value": meter.subentry_id,
+                            "label": f"{meter.data['unit_id']} · {meter.title}",
+                        }
+                        for meter in meters
+                    ],
+                    multiple=True,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            )
+        return self.async_show_form(
+            step_id="export_energy",
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(schema),
+                stored_export_energy_options(
+                    entry.options if user_input is None else user_input, meter_ids
+                ),
             ),
             errors=errors,
             last_step=True,

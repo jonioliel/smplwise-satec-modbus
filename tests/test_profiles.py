@@ -524,6 +524,22 @@ class TestEm133Profile(IsolatedAsyncioTestCase):
         self.assertEqual(values["energy_export", 2], 2.2222)
         self.assertEqual(values["energy_export", 3], 3.3333)
 
+    async def test_import_reads_continue_without_total_or_phase_export_registers(self) -> None:
+        reader = self.make_reader()
+        identity = await async_read_em133_identity(reader.read)
+        reader.calls.clear()
+
+        values = await async_read_measurement_group(
+            reader.read, identity, group="detail", read_energy_export=False
+        )
+
+        self.assertEqual(
+            reader.calls, [(14338, 6), (14468, 2), (14720, 2), (13952, 36), (14848, 6)]
+        )
+        self.assertEqual(values["energy_import", None], 1234.5678)
+        self.assertEqual(values["energy_import", 3], 333.1334)
+        self.assertFalse(any(key == "energy_export" for key, _ in values))
+
     async def test_float_energy_uses_kwh_and_skips_disabled_phase_energy(self) -> None:
         reader = self.make_reader()
         reader.blocks[246] = [0x10]

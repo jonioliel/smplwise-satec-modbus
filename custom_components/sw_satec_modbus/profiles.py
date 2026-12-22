@@ -364,10 +364,16 @@ async def async_read_measurement_group(
     phases: tuple[int, ...] = (1, 2, 3),
     group: MeasurementGroup,
     frequency_words: Sequence[int] | None = None,
+    read_energy_export: bool = True,
 ) -> Measurements:
     """Read total active power, or energy and the remaining electrical readings."""
     return await _async_read_measurements(
-        read, identity, phases=phases, group=group, frequency_words=frequency_words
+        read,
+        identity,
+        phases=phases,
+        group=group,
+        frequency_words=frequency_words,
+        read_energy_export=read_energy_export,
     )
 
 
@@ -378,6 +384,7 @@ async def _async_read_measurements(
     phases: tuple[int, ...],
     group: MeasurementGroup | None,
     frequency_words: Sequence[int] | None = None,
+    read_energy_export: bool = True,
 ) -> Measurements:
     if any(type(phase) is not int or phase not in (1, 2, 3) for phase in phases):
         raise ValueError("Phases must be numbered 1, 2 or 3")
@@ -421,9 +428,10 @@ async def _async_read_measurements(
             }
         )
     if group != "priority" and identity.supports_energy:
-        energy = await _read_words(read, _TOTAL_ENERGY, 4)
+        energy = await _read_words(read, _TOTAL_ENERGY, 4 if read_energy_export else 2)
         values["energy_import", None] = _energy_kwh(energy, 0, _TOTAL_ENERGY, identity)
-        values["energy_export", None] = _energy_kwh(energy, 2, _TOTAL_ENERGY, identity)
+        if read_energy_export:
+            values["energy_export", None] = _energy_kwh(energy, 2, _TOTAL_ENERGY, identity)
     if group != "priority" and phases:
         # Power factor is the final group at offset 30, two words per phase.
         readings = await _read_words(read, _PHASE_VALUES, 30 + 2 * max(phases))
@@ -447,7 +455,8 @@ async def _async_read_measurements(
             )
         if identity.supports_energy and identity.phase_energy_enabled:
             count = 2 * max(phases)
-            if identity.phase_export_supported:
+            read_phase_export = read_energy_export and identity.phase_export_supported
+            if read_phase_export:
                 count += _PHASE_EXPORT_ENERGY_OFFSET
             energy_by_phase = await _read_words(read, _PHASE_IMPORT_ENERGY, count)
             for phase in phases:
@@ -455,7 +464,7 @@ async def _async_read_measurements(
                 values["energy_import", phase] = _energy_kwh(
                     energy_by_phase, offset, _PHASE_IMPORT_ENERGY, identity
                 )
-                if identity.phase_export_supported:
+                if read_phase_export:
                     values["energy_export", phase] = _energy_kwh(
                         energy_by_phase,
                         _PHASE_EXPORT_ENERGY_OFFSET + offset,

@@ -30,11 +30,12 @@ from .advanced_profiles import (
     async_read_em920_identity,
     async_read_pm180_identity,
 )
-from .config_model import serial_matches, stored_polling_options
+from .config_model import export_energy_enabled, serial_matches, stored_polling_options
 from .const import (
     AUTO_FORMAT_MODELS,
     DOMAIN,
     MODEL_NAMES,
+    POWER_ONLY_MODELS,
     SUBENTRY_METER,
 )
 from .pm17x_profile import (
@@ -214,6 +215,9 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
         self.subentry = subentry
         self.unit = unit
         self.profile = subentry.data["profile"]
+        self.export_energy_enabled = self.profile not in POWER_ONLY_MODELS and export_energy_enabled(
+            entry.options, subentry.subentry_id
+        )
         self.analog_format: str | None = None
         self.energy_format: str | None = None
         self._auto_format = self.profile in AUTO_FORMAT_MODELS
@@ -314,6 +318,7 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
                     group=group,
                     analog_format=self.analog_format,
                     known_energy_format=self.energy_format,
+                    read_energy_export=self.export_energy_enabled,
                 )
                 if group == "detail":
                     if self.analog_format != reading.analog_format:
@@ -328,7 +333,11 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
                 self._values[group] = reading.values
             else:
                 self._values[group] = await async_read_measurement_group(
-                    reader, identity, phases=self.phases, group=group
+                    reader,
+                    identity,
+                    phases=self.phases,
+                    group=group,
+                    read_energy_export=self.export_energy_enabled,
                 )
         except Exception as err:
             self._values[group] = {}

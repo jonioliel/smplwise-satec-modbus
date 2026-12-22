@@ -17,6 +17,8 @@ from .const import (
 from .workbook import MeterRow
 
 DEFAULT_PORT = 502
+EXPORT_ENERGY_ENABLED = "export_energy_enabled"
+EXPORT_ENERGY_METERS = "export_energy_meters"
 POWER_POLL_INTERVAL_RANGE = (5, 3600)
 DETAIL_POLL_INTERVAL_RANGE = (300, 3600)
 FAST_POLL_INTERVAL_RANGE = (1, 3600)
@@ -135,6 +137,52 @@ def polling_options(
 def stored_polling_options(values: Mapping[str, Any]) -> dict[str, int]:
     """Use safe defaults for old or invalid stored settings without rewriting them."""
     return polling_options(values, use_default_for_invalid=True)
+
+
+def export_energy_enabled(options: Mapping[str, Any], subentry_id: str) -> bool:
+    """Apply the gateway default and its per-meter exceptions."""
+    selected = options.get(EXPORT_ENERGY_METERS)
+    return options.get(EXPORT_ENERGY_ENABLED) is not False or (
+        isinstance(selected, list) and subentry_id in selected
+    )
+
+
+def stored_export_energy_options(
+    values: Mapping[str, Any], meter_ids: Set[str]
+) -> dict[str, Any]:
+    """Read the gateway default and retain only valid exceptions for the form."""
+    selected = values.get(EXPORT_ENERGY_METERS)
+    if not isinstance(selected, list):
+        selected = []
+    return {
+        EXPORT_ENERGY_ENABLED: values.get(EXPORT_ENERGY_ENABLED) is not False,
+        EXPORT_ENERGY_METERS: list(
+            dict.fromkeys(
+                meter_id
+                for meter_id in selected
+                if isinstance(meter_id, str) and meter_id in meter_ids
+            )
+        ),
+    }
+
+
+def export_energy_options(
+    values: Mapping[str, Any], meter_ids: Set[str]
+) -> dict[str, Any]:
+    """Validate the requested export settings against the current meters."""
+    enabled = values.get(EXPORT_ENERGY_ENABLED, True)
+    if not isinstance(enabled, bool):
+        raise ConfigurationError(EXPORT_ENERGY_ENABLED, "invalid_export_energy_setting")
+    selected = values.get(EXPORT_ENERGY_METERS, [])
+    if not isinstance(selected, list) or any(
+        not isinstance(meter_id, str) or meter_id not in meter_ids
+        for meter_id in selected
+    ):
+        raise ConfigurationError(EXPORT_ENERGY_METERS, "meter_selection_changed")
+    return {
+        EXPORT_ENERGY_ENABLED: enabled,
+        EXPORT_ENERGY_METERS: list(dict.fromkeys(selected)),
+    }
 
 
 def fast_poll_settings(values: Mapping[str, Any]) -> tuple[int, int]:

@@ -4,13 +4,18 @@ from dataclasses import replace
 import unittest
 
 from custom_components.sw_satec_modbus.config_model import (
+    EXPORT_ENERGY_ENABLED,
+    EXPORT_ENERGY_METERS,
     ConfigurationError,
     SkippedRow,
+    export_energy_enabled,
+    export_energy_options,
     fast_poll_settings,
     gateway_data,
     plan_import,
     polling_options,
     serial_matches,
+    stored_export_energy_options,
     stored_polling_options,
     visible_import_issues,
 )
@@ -33,6 +38,48 @@ _METER = MeterRow(
 
 
 class ConfigModelTests(unittest.TestCase):
+    def test_returned_energy_defaults_to_all_meters(self):
+        self.assertTrue(export_energy_enabled({}, "existing-meter"))
+        self.assertTrue(
+            export_energy_enabled(
+                {EXPORT_ENERGY_ENABLED: True, EXPORT_ENERGY_METERS: ["other-meter"]},
+                "new-meter",
+            )
+        )
+
+    def test_returned_energy_off_enables_only_selected_meters(self):
+        options = export_energy_options(
+            {EXPORT_ENERGY_ENABLED: False, EXPORT_ENERGY_METERS: ["meter-b", "meter-b"]},
+            {"meter-a", "meter-b"},
+        )
+        self.assertEqual(options[EXPORT_ENERGY_METERS], ["meter-b"])
+        self.assertTrue(export_energy_enabled(options, "meter-b"))
+        self.assertFalse(export_energy_enabled(options, "meter-a"))
+        self.assertFalse(export_energy_enabled(options, "new-meter"))
+
+    def test_returned_energy_can_be_disabled_without_meters(self):
+        options = export_energy_options({EXPORT_ENERGY_ENABLED: False}, set())
+        self.assertEqual(options[EXPORT_ENERGY_METERS], [])
+        self.assertFalse(export_energy_enabled(options, "new-meter"))
+
+    def test_returned_energy_rejects_obsolete_or_malformed_selection(self):
+        for selection in (["removed-meter"], "meter-a", [None]):
+            with self.subTest(selection=selection):
+                with self.assertRaises(ConfigurationError) as raised:
+                    export_energy_options({EXPORT_ENERGY_METERS: selection}, {"meter-a"})
+                self.assertEqual(raised.exception.field, EXPORT_ENERGY_METERS)
+                self.assertEqual(raised.exception.code, "meter_selection_changed")
+
+    def test_returned_energy_form_filters_stored_exceptions(self):
+        options = {
+            EXPORT_ENERGY_ENABLED: False,
+            EXPORT_ENERGY_METERS: ["removed-meter", "meter-a", "meter-a", None],
+        }
+        self.assertEqual(
+            stored_export_energy_options(options, {"meter-a"}),
+            {EXPORT_ENERGY_ENABLED: False, EXPORT_ENERGY_METERS: ["meter-a"]},
+        )
+
     def test_other_route_cannot_hide_duplicate_behind_unsupported_model(self):
         other_route = replace(_METER, model="Unknown model", route="COM 5", source_row=9)
 

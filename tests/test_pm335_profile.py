@@ -122,6 +122,22 @@ class PM335ProfileTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RegisterDataError, "outside the PRO integer register range"):
             await async_read_pm335_measurement_group(read, identity, group="detail")
 
+    async def test_suppresses_returned_energy_without_losing_import_or_format_detection(self):
+        registers = _fixture()
+        registers[14338, 6] = registers[14336, 8][2:]
+        registers[14720, 2] = registers.pop((14720, 4))[:2]
+
+        async def read(address, count):
+            return registers[address, count]
+
+        identity = await async_read_pm335_identity(read)
+        detail = await async_read_pm335_measurement_group(
+            read, identity, phases=(), group="detail", read_energy_export=False
+        )
+        self.assertEqual(detail.energy_format, "integer")
+        self.assertEqual(detail.values["energy_import", None], 1234.567)
+        self.assertNotIn(("energy_export", None), detail.values)
+
     async def test_transformer_ratio_and_whole_kwh_change_the_documented_units(self):
         registers = _fixture(pt_ratio=160, energy_decimals=0)
 

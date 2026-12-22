@@ -115,6 +115,7 @@
         "menu_options": {
           "upload": "Import meters from Excel",
           "polling": "Change polling intervals",
+          "export_energy": "Returned energy",
           "start_fast_poll": "Start fast power polling",
           "stop_fast_poll": "Stop fast power polling"
         }
@@ -128,6 +129,14 @@
         "data_description": {
           "power_scan_interval": "Total active power defaults to 300 seconds. Set a shorter interval if you need more frequent power readings.",
           "detail_scan_interval": "Applies to energy (kWh) and all other electrical measurements. The minimum and default are 300 seconds."
+        }
+      },
+      "export_energy": {
+        "title": "Returned energy",
+        "description": "Turn off the gateway setting to report returned energy only for the meters you select.",
+        "data": {
+          "export_energy_enabled": "Enable returned energy for all supported meters",
+          "export_energy_meters": "Meters to keep enabled when the global setting is off"
         }
       },
       "start_fast_poll": {
@@ -167,6 +176,7 @@
       "invalid_workbook": "The workbook could not be opened. Upload a valid .xlsx file.",
       "meter_model_mismatch": "The meter reported a different model. Check the model and unit ID.",
       "meter_selection_changed": "The meter list changed. Select from the current list.",
+      "invalid_export_energy_setting": "Choose whether to enable returned energy for all supported meters.",
       "no_meters_selected": "Select at least one meter.",
       "serial_mismatch": "The meter reported a different serial number. Check the configured serial number and unit ID.",
       "workbook_too_large": "The workbook exceeds the size or sheet limits. Use a smaller workbook."
