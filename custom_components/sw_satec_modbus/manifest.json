@@ -1,0 +1,14 @@
+{
+  "domain": "sw_satec_modbus",
+  "name": "SW SATEC Modbus",
+  "codeowners": [],
+  "config_flow": true,
+  "connectivity": ["modbus"],
+  "dependencies": ["file_upload", "modbus"],
+  "documentation": "https://github.com/jonioliel/smplwise-satec-modbus",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/jonioliel/smplwise-satec-modbus/issues",
+  "requirements": ["defusedxml==0.7.1", "openpyxl==3.1.5"],
+  "version": "0.1.0"
+}

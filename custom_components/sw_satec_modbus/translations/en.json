@@ -1,0 +1,174 @@
+{
+  "entity": {
+    "sensor": {
+      "energy_import": { "name": "Energy imported" },
+      "energy_export": { "name": "Energy exported" },
+      "modbus_unit": { "name": "Modbus unit" }
+    }
+  },
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add a SATEC gateway",
+        "description": "Enter the Modbus TCP connection used by this group of meters.",
+        "data": {
+          "name": "Gateway name",
+          "host": "IP address or hostname",
+          "port": "Modbus TCP port",
+          "scan_interval": "Polling interval in seconds"
+        }
+      },
+      "add_meters": {
+        "title": "Add meters to the gateway",
+        "menu_options": {
+          "manual": "Add a meter manually",
+          "upload": "Import meters from Excel",
+          "finish": "Save the gateway and add meters later"
+        }
+      },
+      "manual": {
+        "title": "Add a SATEC meter",
+        "data": {
+          "name": "Meter name",
+          "profile": "Meter model",
+          "unit_id": "Modbus unit ID (slave ID)",
+          "phases": "Number of phases",
+          "physical_serial": "Expected meter serial number",
+          "route": "Gateway route label",
+          "channel": "Workbook channel",
+          "test_connection": "Test the meter before saving"
+        },
+        "data_description": {
+          "route": "Optional inventory label, such as COM 4.",
+          "channel": "Optional inventory channel. The integration addresses the meter by its unit ID.",
+          "test_connection": "Perform a read-only identity check. Leave off to configure an offline meter."
+        }
+      },
+      "upload": {
+        "title": "Upload a SATEC inventory",
+        "description": "Choose a .xlsx workbook. Review the eligible meters and any issues before saving.",
+        "data": {"workbook": "Excel workbook"}
+      },
+      "source": {
+        "title": "Choose the workbook endpoint",
+        "description": "Select which endpoint in the workbook maps to gateway **{target}**. Rows from the other endpoints are outside this import.",
+        "data": {"source": "Endpoint in the workbook"}
+      },
+      "preview": {
+        "title": "Review the meter import",
+        "description": "Workbook endpoint **{source}** maps to **{target}**. {eligible} meters are eligible, {other_endpoints} rows belong to other endpoints, and {skipped} items need attention. Showing {shown} review items. Meters marked ⚠ require your selection.\n\n{details}",
+        "data": {"meters": "Meters to add", "test_connection": "Test the first selected meter before saving"}
+      },
+      "reconfigure": {
+        "title": "Edit the SATEC gateway",
+        "data": {"name": "Gateway name", "host": "IP address or hostname", "port": "Modbus TCP port"}
+      }
+    },
+    "error": {
+      "cannot_connect": "The meter did not return a valid identity. Check the gateway and unit ID or turn off the test to save an offline meter.",
+      "import_changed": "The import changed while you reviewed it. Review the updated list and try again.",
+      "invalid_host": "Enter a valid IP address or hostname.",
+      "invalid_integer": "Enter a whole number within the field's range.",
+      "invalid_name": "Enter a name.",
+      "invalid_workbook": "The workbook could not be opened. Upload a valid .xlsx file.",
+      "meter_model_mismatch": "The meter reported a different model. Check the model and unit ID.",
+      "serial_mismatch": "The meter reported a different serial number. Check the configured serial number and unit ID.",
+      "unsupported_profile": "Select a supported meter model.",
+      "workbook_too_large": "The workbook exceeds the size or sheet limits. Use a smaller workbook."
+    },
+    "abort": {
+      "already_configured": "A gateway with that address and port is already configured.",
+      "import_changed": "The gateway changed during the import. Start the import again with the new settings."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Configure the SATEC gateway",
+        "menu_options": {"upload": "Import meters from Excel", "polling": "Change the polling interval"}
+      },
+      "polling": {
+        "title": "Change the polling interval",
+        "data": {"scan_interval": "Polling interval in seconds"}
+      },
+      "upload": {
+        "title": "Upload a SATEC inventory",
+        "description": "Choose a .xlsx workbook. Unit IDs already configured on this gateway are skipped.",
+        "data": {"workbook": "Excel workbook"}
+      },
+      "source": {
+        "title": "Choose the workbook endpoint",
+        "description": "Select which endpoint in the workbook maps to gateway **{target}**. Rows from the other endpoints are outside this import.",
+        "data": {"source": "Endpoint in the workbook"}
+      },
+      "preview": {
+        "title": "Review the meter import",
+        "description": "Workbook endpoint **{source}** maps to **{target}**. {eligible} meters are eligible, {other_endpoints} rows belong to other endpoints, and {skipped} items need attention. Showing {shown} review items. Meters marked ⚠ require your selection.\n\n{details}",
+        "data": {"meters": "Meters to add", "test_connection": "Test the first selected meter before saving"}
+      }
+    },
+    "error": {
+      "cannot_connect": "The meter did not return a valid identity. Check the gateway and unit ID or turn off the test to save an offline meter.",
+      "import_changed": "The import changed while you reviewed it. Review the updated list and try again.",
+      "invalid_integer": "Enter a whole number within the field's range.",
+      "invalid_workbook": "The workbook could not be opened. Upload a valid .xlsx file.",
+      "meter_model_mismatch": "The meter reported a different model. Check the model and unit ID.",
+      "serial_mismatch": "The meter reported a different serial number. Check the configured serial number and unit ID.",
+      "workbook_too_large": "The workbook exceeds the size or sheet limits. Use a smaller workbook."
+    },
+    "abort": {"import_changed": "The gateway or its unit IDs changed during the import. Start the import again."}
+  },
+  "config_subentries": {
+    "meter": {
+      "entry_type": "Meter",
+      "initiate_flow": {"user": "Add a meter manually", "reconfigure": "Edit meter"},
+      "step": {
+        "user": {
+          "title": "Add a SATEC meter",
+          "data": {
+            "name": "Meter name",
+            "profile": "Meter model",
+            "unit_id": "Modbus unit ID (slave ID)",
+            "phases": "Number of phases",
+            "physical_serial": "Expected meter serial number",
+            "route": "Gateway route label",
+            "channel": "Workbook channel",
+            "test_connection": "Test the meter before saving"
+          },
+          "data_description": {
+            "route": "Optional inventory label, such as COM 4.",
+            "channel": "Optional inventory channel. The integration addresses the meter by its unit ID.",
+            "test_connection": "Perform a read-only identity check. Leave off to configure an offline meter."
+          }
+        },
+        "reconfigure": {
+          "title": "Edit the SATEC meter",
+          "data": {
+            "name": "Meter name",
+            "profile": "Meter model",
+            "unit_id": "Modbus unit ID (slave ID)",
+            "phases": "Number of phases",
+            "physical_serial": "Expected meter serial number",
+            "route": "Gateway route label",
+            "channel": "Workbook channel",
+            "test_connection": "Test the meter before saving"
+          },
+          "data_description": {
+            "route": "Optional inventory label, such as COM 4.",
+            "channel": "Optional inventory channel. The integration addresses the meter by its unit ID.",
+            "test_connection": "Perform a read-only identity check. Leave off to save settings for an offline meter."
+          }
+        }
+      },
+      "error": {
+        "cannot_connect": "The meter did not return a valid identity. Check the gateway and unit ID or turn off the test to save an offline meter.",
+        "duplicate_unit_id": "This unit ID is already used on the gateway.",
+        "invalid_integer": "Enter a whole number within the field's range.",
+        "invalid_name": "Enter a name.",
+        "meter_model_mismatch": "The meter reported a different model. Check the model and unit ID.",
+        "serial_mismatch": "The meter reported a different serial number. Check the configured serial number and unit ID.",
+        "unsupported_profile": "Select a supported meter model."
+      }
+    }
+  }
+}
