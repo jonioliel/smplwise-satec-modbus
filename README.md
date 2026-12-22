@@ -26,6 +26,14 @@ Open **Settings → Devices & services → Add integration → SW SATEC Modbus**
 
 Excel import shows eligible rows and identifies skipped meters by workbook row, name, Unit ID and reason where present. It imports the selected source endpoint and retains the existing meter for a Unit ID that has already been added. After updating an existing installation, import the same workbook again to add newly supported models. Use the meter's reconfigure action to edit an existing meter. If the diagnostic reports a serial mismatch, confirm the physical mapping and correct the meter settings. Its measurement entities stay unavailable while the serial numbers differ.
 
+## Polling and diagnostics
+
+Each gateway schedules one Modbus poll at a time. The configured priority interval, 60 seconds by default, applies to total active power and cumulative import/export kWh. Measurements such as voltage, current, power factor, frequency and phase power use the detail interval, 300 seconds by default. The gateway skips missed deadlines and backs off failed meters. The actual cadence depends on the bus and the number of responding meters.
+
+In the gateway's options, select **Change polling intervals** to adjust either interval. **Start fast polling** requests a temporary priority interval for selected meters for a fixed number of minutes. It ends automatically or through **Stop fast polling**. Detail polling continues at its configured interval. The temporary override is cleared if Home Assistant restarts or the gateway reloads.
+
+The **Modbus unit** diagnostic includes `poll_status`, `last_priority_read`, `last_detail_read`, `fast_poll_until` and `fast_poll_interval`. Use the read timestamps to verify freshness even when a measurement remains at the same numeric value. `format_confirmation_required` means an Integer PRO meter identified itself and is waiting for its configured measurement format to be confirmed. `communication_error` means a read failed to reach the unit. Sensor states remain unavailable until valid readings are obtained.
+
 ## Pilot checks
 
 Start with one confirmed Unit ID and compare the serial number, voltage, active power and increasing energy counter against a known-good reading. Check that the native device and phase children appear, the configured meter survives a repeat import, and the values recover after a temporary loss of communication. Only add more meters after the shared gateway's response times and polling interval are understood.

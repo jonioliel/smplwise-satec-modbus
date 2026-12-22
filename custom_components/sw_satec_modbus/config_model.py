@@ -9,10 +9,18 @@ from ipaddress import ip_address
 import re
 from typing import Any
 
-from .const import INTEGER_FORMAT_CONFIRMATION, INTEGER_FORMAT_MODELS, MODEL_NAMES
+from .const import (
+    DEFAULT_DETAIL_SCAN_INTERVAL,
+    INTEGER_FORMAT_CONFIRMATION,
+    INTEGER_FORMAT_MODELS,
+    MODEL_NAMES,
+)
 from .workbook import MeterRow
 
 DEFAULT_PORT = 502
+POLL_INTERVAL_RANGE = (5, 3600)
+FAST_POLL_INTERVAL_RANGE = (1, 3600)
+FAST_POLL_DURATION_RANGE = (1, 1440)
 
 _WORKBOOK_PROFILES = {
     **{
@@ -106,8 +114,27 @@ def gateway_data(values: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
 
 
 def scan_interval(values: Mapping[str, Any]) -> int:
-    """Return the configured polling interval in seconds."""
-    return _integer(values, "scan_interval", 5, 3600)
+    """Return the priority polling interval in seconds."""
+    return _integer(values, "scan_interval", *POLL_INTERVAL_RANGE)
+
+
+def polling_options(values: Mapping[str, Any]) -> dict[str, int]:
+    """Validate the gateway's priority and detail polling settings."""
+    return {
+        "scan_interval": scan_interval(values),
+        "detail_scan_interval": (
+            _integer(values, "detail_scan_interval", *POLL_INTERVAL_RANGE)
+            if "detail_scan_interval" in values
+            else DEFAULT_DETAIL_SCAN_INTERVAL
+        ),
+    }
+
+
+def fast_poll_settings(values: Mapping[str, Any]) -> tuple[int, int]:
+    """Return the fast polling interval and duration in seconds."""
+    interval = _integer(values, "interval_seconds", *FAST_POLL_INTERVAL_RANGE)
+    duration = _integer(values, "duration_minutes", *FAST_POLL_DURATION_RANGE)
+    return interval, duration * 60
 
 
 def endpoint_key(data: Mapping[str, Any]) -> str:

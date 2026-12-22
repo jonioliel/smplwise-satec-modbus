@@ -1,21 +1,26 @@
 """Read-only native integer profiles for SATEC PRO devices."""
 
 from .profiles import (
+    MeasurementGroup,
     Measurements,
     MeterIdentity,
     RegisterDataError,
     RegisterReader,
     UnsupportedMeterError,
+    _FREQUENCY,
     _read_identification,
     _read_pt_ratio,
     _read_words,
+    _uint32,
     async_read_electrical_measurements,
+    async_read_measurement_group,
 )
 
 __all__ = [
     "async_read_em235_identity",
     "async_read_pm17x_pro_identity",
     "async_read_pm335_identity",
+    "async_read_pm335_measurement_group",
     "async_read_pm335_measurements",
     "async_read_pm335_pro_identity",
     "async_read_pmu_pro_identity",
@@ -31,6 +36,11 @@ _PT_RATIO = 46209
 _ENERGY_DECIMALS = 46258
 _PMU_PRO_MODEL_ID = 23000
 _PMU_PRO_REGISTER_FORMAT = 246
+_MAX_FREQUENCY_HZ = 100
+_INTEGER_RANGE_ERROR = (
+    "Frequency or power factor is outside the PRO integer register range. "
+    "Verify that 32-bit analog and energy formats are Integer in PAS."
+)
 
 
 async def async_read_pm335_identity(read: RegisterReader) -> MeterIdentity:
@@ -93,11 +103,33 @@ async def async_read_pm335_measurements(
 ) -> Measurements:
     """Read documented integer registers after PAS Integer mode is confirmed."""
     values = await async_read_electrical_measurements(read, identity, phases=phases)
-    if not 0 <= values["frequency", None] <= 100 or any(
+    _validate_integer_detail(values, phases)
+    return values
+
+
+async def async_read_pm335_measurement_group(
+    read: RegisterReader,
+    identity: MeterIdentity,
+    *,
+    phases: tuple[int, ...] = (1, 2, 3),
+    group: MeasurementGroup,
+) -> Measurements:
+    """Read one group with a live check of the PRO integer analog readings."""
+    if group == "priority":
+        # The PRO format setting is configured in PAS. Keep the frequency
+        # sanity check on the priority path without publishing a new Hz reading.
+        frequency = await _read_words(read, _FREQUENCY, 2)
+        if _uint32(frequency, 0) > _MAX_FREQUENCY_HZ * 100:
+            raise RegisterDataError(_INTEGER_RANGE_ERROR)
+
+    values = await async_read_measurement_group(read, identity, phases=phases, group=group)
+    if group == "detail":
+        _validate_integer_detail(values, phases)
+    return values
+
+
+def _validate_integer_detail(values: Measurements, phases: tuple[int, ...]) -> None:
+    if not 0 <= values["frequency", None] <= _MAX_FREQUENCY_HZ or any(
         not -100 <= values["power_factor", phase] <= 100 for phase in (None, *phases)
     ):
-        raise RegisterDataError(
-            "Frequency or power factor is outside the PRO integer register range. "
-            "Verify that 32-bit analog and energy formats are Integer in PAS."
-        )
-    return values
+        raise RegisterDataError(_INTEGER_RANGE_ERROR)

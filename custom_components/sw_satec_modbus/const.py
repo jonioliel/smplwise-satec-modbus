@@ -2,6 +2,7 @@
 
 DOMAIN = "sw_satec_modbus"
 DEFAULT_SCAN_INTERVAL = 60
+DEFAULT_DETAIL_SCAN_INTERVAL = 300
 SUBENTRY_METER = "meter"
 INTEGER_FORMAT_CONFIRMATION = "integer_format_confirmed"
 INTEGER_FORMAT_MODELS = frozenset({"em235", "pm17x_pro", "pm335", "pm335_pro"})

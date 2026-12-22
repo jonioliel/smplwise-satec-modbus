@@ -6,8 +6,10 @@ import unittest
 from custom_components.sw_satec_modbus.config_model import (
     ConfigurationError,
     SkippedRow,
+    fast_poll_settings,
     gateway_data,
     plan_import,
+    polling_options,
     serial_matches,
     visible_import_issues,
 )
@@ -98,3 +100,22 @@ class ConfigModelTests(unittest.TestCase):
         self.assertEqual(data, {"host": "meters.example", "port": 502})
         with self.assertRaises(ConfigurationError):
             gateway_data({"name": title, "host": data["host"], "port": 502.5})
+
+    def test_legacy_polling_options_keep_priority_interval(self):
+        self.assertEqual(
+            polling_options({"scan_interval": 45}),
+            {"scan_interval": 45, "detail_scan_interval": 300},
+        )
+        self.assertEqual(
+            polling_options({"scan_interval": 45, "detail_scan_interval": 600.0}),
+            {"scan_interval": 45, "detail_scan_interval": 600},
+        )
+
+    def test_fast_poll_settings_convert_minutes_to_seconds(self):
+        self.assertEqual(
+            fast_poll_settings({"interval_seconds": 1.0, "duration_minutes": 5.0}),
+            (1, 300),
+        )
+        with self.assertRaises(ConfigurationError) as raised:
+            fast_poll_settings({"interval_seconds": 1, "duration_minutes": 0})
+        self.assertEqual(raised.exception.field, "duration_minutes")

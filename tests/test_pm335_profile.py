@@ -7,6 +7,7 @@ from custom_components.sw_satec_modbus.pm335_profile import (
     async_read_em235_identity,
     async_read_pm17x_pro_identity,
     async_read_pm335_identity,
+    async_read_pm335_measurement_group,
     async_read_pm335_measurements,
     async_read_pm335_pro_identity,
     async_read_pmu_pro_identity,
@@ -71,6 +72,41 @@ class PM335ProfileTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(values["apparent_power", 2], 223.0)
         self.assertEqual(values["power_factor", 2], -92.0)
         self.assertEqual(values["energy_import", 3], 606.707)
+
+    async def test_grouped_priority_checks_frequency_and_publishes_only_totals(self):
+        registers = _fixture()
+        registers[14336, 2] = registers[14336, 8][:2]
+        registers[14338, 6] = registers[14336, 8][2:]
+        calls = []
+
+        async def read(address, count):
+            calls.append((address, count))
+            return registers[address, count]
+
+        identity = await async_read_pm335_identity(read)
+        calls.clear()
+        priority = await async_read_pm335_measurement_group(read, identity, group="priority")
+        self.assertEqual(calls, [(14468, 2), (14336, 2), (14720, 4)])
+        self.assertEqual(
+            priority,
+            {
+                ("power", None): -789.0,
+                ("energy_import", None): 1234.567,
+                ("energy_export", None): 40.5,
+            },
+        )
+
+        calls.clear()
+        detail = await async_read_pm335_measurement_group(read, identity, group="detail")
+        self.assertEqual(calls, [(14338, 6), (14468, 2), (13952, 36), (14848, 6)])
+        self.assertEqual(detail["frequency", None], 50.01)
+        self.assertEqual(detail["power", 3], 300.0)
+        self.assertEqual(detail["energy_import", 3], 606.707)
+        self.assertTrue(priority.keys().isdisjoint(detail))
+
+        registers[13952, 36][-2:] = _words(1001)
+        with self.assertRaisesRegex(RegisterDataError, "outside the PRO integer register range"):
+            await async_read_pm335_measurement_group(read, identity, group="detail")
 
     async def test_transformer_ratio_and_whole_kwh_change_the_documented_units(self):
         registers = _fixture(pt_ratio=160, energy_decimals=0)
@@ -140,6 +176,8 @@ class PM335ProfileTests(unittest.IsolatedAsyncioTestCase):
         identity = await async_read_pm335_identity(read)
         with self.assertRaisesRegex(RegisterDataError, "outside the PRO integer register range"):
             await async_read_pm335_measurements(read, identity)
+        with self.assertRaisesRegex(RegisterDataError, "outside the PRO integer register range"):
+            await async_read_pm335_measurement_group(read, identity, group="priority")
 
     async def test_pmu_reads_analog_values_without_requesting_energy(self):
         registers = _fixture(model=23000)

@@ -3,17 +3,27 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from functools import partial
 import logging
+from math import inf
 
 from homeassistant.components.modbus import async_get_temporary_unit, async_get_unit
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from modbus_connection import ModbusError, ModbusTcpParams, ModbusUnit
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from modbus_connection import (
+    GatewayPathUnavailableError,
+    GatewayTargetError,
+    ModbusConnectionError,
+    ModbusError,
+    ModbusTcpParams,
+    ModbusUnit,
+)
 
 from .advanced_profiles import (
     async_read_em720_identity,
@@ -22,6 +32,7 @@ from .advanced_profiles import (
 )
 from .config_model import serial_matches
 from .const import (
+    DEFAULT_DETAIL_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     INTEGER_FORMAT_CONFIRMATION,
@@ -40,20 +51,22 @@ from .pm335_profile import (
     async_read_em235_identity,
     async_read_pm17x_pro_identity,
     async_read_pm335_identity,
-    async_read_pm335_measurements,
+    async_read_pm335_measurement_group,
     async_read_pm335_pro_identity,
     async_read_pmu_pro_identity,
 )
 from .profiles import (
+    MeasurementGroup,
     Measurements,
     MeterIdentity,
     RegisterReader,
+    UnsupportedMeterError,
     async_read_bfm_ii_identity,
     async_read_bfm036_identity,
     async_read_bfm136_identity,
-    async_read_electrical_measurements,
     async_read_em133_identity,
     async_read_em133r_identity,
+    async_read_measurement_group,
     async_read_pm130a_identity,
     async_read_pm130e_identity,
     async_read_pm130eh_identity,
@@ -66,6 +79,16 @@ from .profiles import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_RESPONSE_TIMEOUT = 3
+_IDENTITY_INTERVAL = 900
+_MAX_PRIORITY_POLLS = 4
+_POLL_ERRORS = (ModbusError, OSError, ValueError)
+_UNREACHABLE = (
+    ModbusConnectionError,
+    OSError,
+    GatewayTargetError,
+    GatewayPathUnavailableError,
+)
 _IDENTITY_READERS: dict[str, Callable[[RegisterReader], Awaitable[MeterIdentity]]] = {
     "bfm_ii": async_read_bfm_ii_identity,
     "bfm_dfr": async_read_bfm_ii_identity,
@@ -101,10 +124,64 @@ _IDENTITY_READERS: dict[str, Callable[[RegisterReader], Awaitable[MeterIdentity]
 
 @dataclass(frozen=True)
 class MeterReading:
-    """One complete and validated measurement cycle."""
+    """Last reported identity and current values from available groups."""
 
     identity: MeterIdentity
     values: Measurements
+
+
+@dataclass(frozen=True)
+class _FastPoll:
+    """Temporary override of the priority polling interval."""
+
+    started_at: float
+    expires_at: float
+    interval: int
+    expires_at_utc: str
+
+
+@dataclass
+class _PollSlot:
+    """One group with a regular deadline and bounded failure backoff."""
+
+    interval: int
+    first_at: float
+    finished_at: float | None = None
+    requested_at: float = inf
+    retry_at: float = 0
+    failures: int = 0
+    error: str | None = None
+    last_read: str | None = None
+
+    def deadline(self, periodic: bool, fast: _FastPoll | None = None) -> float:
+        """Calculate the next deadline without queuing missed intervals."""
+        due = self.requested_at
+        if self.finished_at is None:
+            due = min(due, self.first_at)
+        elif fast is not None:
+            due = min(due, self.finished_at + fast.interval)
+            if self.finished_at < fast.started_at:
+                due = min(due, fast.started_at)
+        elif periodic:
+            due = min(due, self.finished_at + self.interval)
+        return max(due, self.retry_at)
+
+    def finish(self, now: float, error: str | None = None) -> None:
+        """Schedule from completion and preserve backoff during fast polling."""
+        self.finished_at = now
+        self.requested_at = inf
+        self.error = error
+        if error is None:
+            self.failures = 0
+            self.retry_at = 0
+            return
+        self.failures += 1
+        delay = min(300, max(15, self.interval) * 2 ** min(self.failures - 1, 5))
+        self.retry_at = now + max(self.interval, delay)
+
+
+class _SerialMismatchError(ValueError):
+    """The serial reported by this unit differs from the configured meter."""
 
 
 async def async_probe_meter(
@@ -117,7 +194,7 @@ async def async_probe_meter(
 
 
 class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
-    """Fetch one meter independently so failures never invalidate its neighbors."""
+    """Publish validated groups from the gateway's shared polling loop."""
 
     def __init__(
         self,
@@ -126,14 +203,15 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
         subentry: ConfigSubentry,
         unit: ModbusUnit,
         gateway_device_id: str,
-        poll_interval: int,
+        wake: Callable[[], None],
+        priority: _PollSlot,
+        detail: _PollSlot,
     ) -> None:
         super().__init__(
             hass,
             _LOGGER,
             name=f"{entry.title} / {subentry.title}",
             config_entry=entry,
-            update_interval=timedelta(seconds=poll_interval),
             always_update=False,
         )
         self.subentry = subentry
@@ -146,48 +224,170 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
         self.gateway_device_id = gateway_device_id
         self.parent_identifier = (DOMAIN, f"meter:{subentry.subentry_id}")
         self.parent_device_id: str | None = None
+        self.meter_online = False
+        self.priority = priority
+        self.detail = detail
+        self.fast_poll: _FastPoll | None = None
+        self._wake = wake
         self._identity: MeterIdentity | None = None
+        self._reported_identity: MeterIdentity | None = None
         self._identity_at = 0.0
-        self._failures = 0
-        self._poll_interval = poll_interval
+        self._values: dict[MeasurementGroup, Measurements] = {
+            "priority": {},
+            "detail": {},
+        }
+        self._read_group = (
+            async_read_pm335_measurement_group
+            if self.profile in INTEGER_FORMAT_MODELS
+            else async_read_measurement_group
+        )
 
-    async def _async_update_data(self) -> MeterReading:
-        reader = self.unit.read_holding_registers
+    @property
+    def detail_enabled(self) -> bool:
+        """Detail polling requires a verified identity and measurement format."""
+        return self._identity is not None and not self.format_confirmation_required
+
+    @property
+    def poll_status(self) -> str:
+        """Report the current availability reason without logging raw errors."""
+        if self.priority.error is not None:
+            return self.priority.error
+        if self.meter_online and self.format_confirmation_required:
+            return "format_confirmation_required"
+        if self.detail.error is not None:
+            return self.detail.error
+        return "ok" if self.last_priority_read is not None else "waiting"
+
+    @property
+    def last_priority_read(self) -> str | None:
+        """When the priority group last reported a valid measurement."""
+        return self.priority.last_read
+
+    @property
+    def last_detail_read(self) -> str | None:
+        """When the detail group last reported a valid measurement."""
+        return self.detail.last_read
+
+    @property
+    def fast_poll_until(self) -> str | None:
+        """Expiry of the current fast poll override in UTC."""
+        return self.fast_poll.expires_at_utc if self.fast_poll else None
+
+    @property
+    def fast_poll_interval(self) -> int | None:
+        """Interval of the current fast poll override in seconds."""
+        return self.fast_poll.interval if self.fast_poll else None
+
+    @callback
+    def async_set_fast_poll(self, fast: _FastPoll | None) -> None:
+        """Publish a changed fast polling override to diagnostics."""
+        if self.fast_poll != fast:
+            self.fast_poll = fast
+            self.async_update_listeners()
+
+    async def async_request_refresh(self) -> None:
+        """Bring both groups forward through the gateway queue."""
         now = self.hass.loop.time()
-        try:
-            identity = self._identity
-            if identity is None or now - self._identity_at >= 900:
-                identity = await _IDENTITY_READERS[self.profile](reader)
-                self._identity = identity
-                self._identity_at = now
-            expected_serial = self.subentry.data.get("physical_serial")
-            if expected_serial and not serial_matches(expected_serial, identity.serial_number):
-                # Show the actual serial in diagnostics without attributing energy
-                # to this logical meter until its physical mapping is verified.
-                self._identity = None
-                values = {}
-            elif self.format_confirmation_required:
-                values = {}
-            elif self.profile in INTEGER_FORMAT_MODELS:
-                values = await async_read_pm335_measurements(
-                    reader, identity, phases=self.phases
-                )
-            else:
-                values = await async_read_electrical_measurements(
-                    reader, identity, phases=self.phases
-                )
-        except (ModbusError, OSError, ValueError) as err:
-            self._identity = None
-            self._failures += 1
-            retry = max(
-                self._poll_interval,
-                min(300, self._poll_interval * 2 ** min(self._failures - 1, 4)),
-            )
-            raise UpdateFailed(str(err), retry_after=retry) from err
+        for slot in (self.priority, self.detail):
+            slot.requested_at = min(slot.requested_at, now)
+        self._wake()
 
-        self._failures = 0
+    async def async_poll(self, group: MeasurementGroup) -> None:
+        """Refresh one measurement group and apply failure backoff."""
+        reader = self.unit.read_holding_registers
+        slot = self.priority if group == "priority" else self.detail
+        previous_identity = self._identity
+        try:
+            identity = await self._async_verify_identity(reader)
+        except Exception as err:
+            # Both groups depend on the same identity. Retry via the priority slot.
+            self._async_invalidate_meter()
+            self._async_record_error(self.priority, "identity", _identity_error(err), err)
+            return
+
+        if previous_identity is not None and previous_identity != identity:
+            # Old values were decoded against a different identity or scale.
+            self._values["priority"] = {}
+            self._values["detail"] = {}
+
+        try:
+            if not self.format_confirmation_required:
+                self._values[group] = await self._read_group(
+                    reader, identity, phases=self.phases, group=group
+                )
+        except Exception as err:
+            self._values[group] = {}
+            # A priority timeout is evidence that the unit may be offline.
+            # A failed detail read leaves valid priority readings available.
+            status = f"{group}_error"
+            if group == "priority" and isinstance(err, _UNREACHABLE):
+                self._async_invalidate_meter()
+                status = "communication_error"
+            self._async_record_error(slot, group, status, err)
+            return
+
+        if slot.failures:
+            _LOGGER.info("%s readings recovered for %s", group.capitalize(), self.name)
+        slot.finish(self.hass.loop.time())
+        if not self.format_confirmation_required:
+            slot.last_read = datetime.now(UTC).isoformat(timespec="seconds")
+        self.meter_online = True
+        self._async_publish()
+
+    async def _async_verify_identity(self, reader: RegisterReader) -> MeterIdentity:
+        """Validate the installed model and check the configured physical serial."""
+        if (
+            self._identity is not None
+            and self.hass.loop.time() - self._identity_at < _IDENTITY_INTERVAL
+        ):
+            return self._identity
+
+        identity = await _IDENTITY_READERS[self.profile](reader)
+        self._reported_identity = identity
         self._async_register_identity(identity)
-        return MeterReading(identity, values)
+        expected_serial = self.subentry.data.get("physical_serial")
+        if expected_serial and not serial_matches(expected_serial, identity.serial_number):
+            raise _SerialMismatchError(
+                f"Expected serial {expected_serial}, received {identity.serial_number}"
+            )
+        self._identity = identity
+        self._identity_at = self.hass.loop.time()
+        self.meter_online = True
+        return identity
+
+    @callback
+    def _async_invalidate_meter(self) -> None:
+        """Clear values when the unit is unreachable or cannot be verified."""
+        self._identity = None
+        self._values["priority"] = {}
+        self._values["detail"] = {}
+        self.meter_online = False
+
+    @callback
+    def _async_record_error(
+        self, slot: _PollSlot, group: str, status: str, err: Exception
+    ) -> None:
+        """Mark a group unavailable and log only the first failure in a run."""
+        if slot.error != status:
+            _LOGGER.warning(
+                "Could not read %s for %s: %s",
+                group,
+                self.name,
+                err,
+                exc_info=not isinstance(err, _POLL_ERRORS),
+            )
+        slot.finish(self.hass.loop.time(), status)
+        self._async_publish()
+
+    @callback
+    def _async_publish(self) -> None:
+        """Publish values, group freshness and availability to listeners."""
+        if self._reported_identity is not None:
+            self.data = MeterReading(
+                self._reported_identity, self._values["priority"] | self._values["detail"]
+            )
+        self.last_update_success = self.meter_online
+        self.async_update_listeners()
 
     @callback
     def _async_register_identity(self, identity: MeterIdentity) -> None:
@@ -205,13 +405,29 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
             )
 
 
+def _identity_error(err: Exception) -> str:
+    """Classify a failure while checking the meter's identity."""
+    if isinstance(err, _SerialMismatchError):
+        return "serial_mismatch"
+    if isinstance(err, UnsupportedMeterError):
+        return "model_mismatch"
+    if isinstance(err, _UNREACHABLE):
+        return "communication_error"
+    return "identity_error"
+
+
 class GatewayRuntime:
-    """Own the shared units and per-meter coordinators for one config entry."""
+    """Serialize scheduled polling across all units on this gateway."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
         self.entry = entry
         self.interval = entry.options.get("scan_interval", DEFAULT_SCAN_INTERVAL)
+        self.detail_interval = entry.options.get(
+            "detail_scan_interval", DEFAULT_DETAIL_SCAN_INTERVAL
+        )
+        self._wake = asyncio.Event()
+        self._poll_task: asyncio.Task[None] | None = None
         registry = dr.async_get(hass)
         gateway = registry.async_get_or_create(
             config_entry_id=entry.entry_id,
@@ -221,32 +437,122 @@ class GatewayRuntime:
             name=entry.title,
         )
         params = ModbusTcpParams(host=entry.data["host"], port=entry.data["port"])
-        self.meters = [
-            MeterCoordinator(
-                hass,
-                entry,
-                subentry,
-                async_get_unit(hass, entry, params, subentry.data["unit_id"]),
-                gateway.id,
-                self.interval,
-            )
+        subentries = [
+            subentry
             for subentry in entry.get_subentries_of_type(SUBENTRY_METER)
             if subentry.data["profile"] in MODEL_NAMES
         ]
+        self.meters: list[MeterCoordinator] = []
+        for subentry in subentries:
+            unit = async_get_unit(hass, entry, params, subentry.data["unit_id"])
+            unit.require_timeout(_RESPONSE_TIMEOUT)
+            entry.async_on_unload(partial(unit.require_timeout, None))
+            self.meters.append(
+                MeterCoordinator(
+                    hass,
+                    entry,
+                    subentry,
+                    unit,
+                    gateway.id,
+                    self._wake.set,
+                    _PollSlot(self.interval, inf),
+                    _PollSlot(self.detail_interval, inf),
+                )
+            )
+        self._meters_by_id = {meter.subentry.subentry_id: meter for meter in self.meters}
 
     @callback
     def start(self) -> None:
-        """Spread initial requests across the polling window."""
+        """Stagger the first reads and start the gateway's only polling task."""
         count = len(self.meters)
-        if not count:
+        if not count or self._poll_task is not None:
             return
+        now = self.hass.loop.time()
         spacing = min(0.35, self.interval / count)
         for index, meter in enumerate(self.meters):
-            self.entry.async_create_background_task(
-                self.hass, self._async_prime(meter, index * spacing), "SATEC initial read"
-            )
+            meter.priority.first_at = now + index * spacing
+            meter.detail.first_at = now + (count + index) * spacing
+        self._poll_task = self.entry.async_create_background_task(
+            self.hass, self._async_poll(), "SATEC gateway polling"
+        )
 
-    async def _async_prime(self, meter: MeterCoordinator, delay: float) -> None:
-        if delay:
-            await asyncio.sleep(delay)
-        await meter.async_refresh()
+    async def async_stop(self) -> None:
+        """Stop polling before Home Assistant releases the shared units."""
+        if self._poll_task is not None:
+            self._poll_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._poll_task
+            self._poll_task = None
+
+    @property
+    def fast_poll_subentry_ids(self) -> frozenset[str]:
+        """Report meters with an unexpired override."""
+        now = self.hass.loop.time()
+        return frozenset(
+            subentry_id
+            for subentry_id, meter in self._meters_by_id.items()
+            if meter.fast_poll is not None and meter.fast_poll.expires_at > now
+        )
+
+    @callback
+    def start_fast_poll(
+        self, subentry_ids: Iterable[str], interval_seconds: int, duration_seconds: int
+    ) -> None:
+        """Temporarily use the selected priority interval for these meters."""
+        now = self.hass.loop.time()
+        expires_at_utc = (datetime.now(UTC) + timedelta(seconds=duration_seconds)).isoformat(
+            timespec="seconds"
+        )
+        fast = _FastPoll(now, now + duration_seconds, interval_seconds, expires_at_utc)
+        meters = [self._meters_by_id[subentry_id] for subentry_id in subentry_ids]
+        for meter in meters:
+            meter.async_set_fast_poll(fast)
+        self._wake.set()
+
+    @callback
+    def stop_fast_poll(self, subentry_ids: Iterable[str]) -> None:
+        """Restore the configured priority polling for the selected meters."""
+        meters = [self._meters_by_id[subentry_id] for subentry_id in subentry_ids]
+        for meter in meters:
+            meter.async_set_fast_poll(None)
+        self._wake.set()
+
+    async def _async_poll(self) -> None:
+        """Favor due priority reads and reserve time for due detail reads."""
+        priority_run = 0
+        while True:
+            now = self.hass.loop.time()
+            periodic = not self.entry.pref_disable_polling
+            priority_meter = detail_meter = None
+            priority_due = detail_due = expires_at = inf
+            for meter in self.meters:
+                fast = meter.fast_poll
+                if fast is not None:
+                    if fast.expires_at <= now:
+                        meter.async_set_fast_poll(None)
+                        fast = None
+                    else:
+                        expires_at = min(expires_at, fast.expires_at)
+                due = meter.priority.deadline(periodic, fast)
+                if due < priority_due:
+                    priority_due, priority_meter = due, meter
+                if not meter.detail_enabled:
+                    continue
+                due = meter.detail.deadline(periodic)
+                if due < detail_due:
+                    detail_due, detail_meter = due, meter
+
+            if detail_meter is not None and detail_due <= now and (
+                priority_due > now or priority_run >= _MAX_PRIORITY_POLLS
+            ):
+                priority_run = 0
+                await detail_meter.async_poll("detail")
+            elif priority_meter is not None and priority_due <= now:
+                priority_run = min(priority_run + 1, _MAX_PRIORITY_POLLS)
+                await priority_meter.async_poll("priority")
+            else:
+                self._wake.clear()
+                wake_at = min(priority_due, detail_due, expires_at)
+                with suppress(TimeoutError):
+                    async with asyncio.timeout_at(wake_at if wake_at < inf else None):
+                        await self._wake.wait()

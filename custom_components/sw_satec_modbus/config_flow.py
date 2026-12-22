@@ -16,6 +16,7 @@ from homeassistant.components.file_upload import process_uploaded_file
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigEntryBaseFlow,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     ConfigSubentry,
@@ -42,19 +43,24 @@ from homeassistant.helpers.translation import async_get_translations
 
 from .config_model import (
     DEFAULT_PORT,
+    FAST_POLL_DURATION_RANGE,
+    FAST_POLL_INTERVAL_RANGE,
+    POLL_INTERVAL_RANGE,
     ConfigurationError,
     ImportCandidate,
     SkippedRow,
     endpoint_key,
+    fast_poll_settings,
     gateway_data,
     meter_data,
     plan_import,
-    scan_interval,
+    polling_options,
     serial_matches,
     visible_import_issues,
     workbook_source,
 )
 from .const import (
+    DEFAULT_DETAIL_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     INTEGER_FORMAT_CONFIRMATION,
@@ -80,9 +86,20 @@ _GATEWAY_FIELDS = {
     probatio.Required("host"): TextSelector(),
     probatio.Required("port", default=DEFAULT_PORT): _number(1, 65535),
 }
-_INTERVAL_FIELD = probatio.Required("scan_interval", default=DEFAULT_SCAN_INTERVAL)
-_INTERVAL_SCHEMA = probatio.Schema({_INTERVAL_FIELD: _number(5, 3600)})
-_SETUP_SCHEMA = probatio.Schema({**_GATEWAY_FIELDS, **_INTERVAL_SCHEMA.schema})
+_POLLING_FIELDS = {
+    probatio.Required("scan_interval", default=DEFAULT_SCAN_INTERVAL): _number(
+        *POLL_INTERVAL_RANGE
+    ),
+    probatio.Required(
+        "detail_scan_interval", default=DEFAULT_DETAIL_SCAN_INTERVAL
+    ): _number(*POLL_INTERVAL_RANGE),
+}
+_FAST_POLL_FIELDS = {
+    probatio.Required("interval_seconds", default=5): _number(*FAST_POLL_INTERVAL_RANGE),
+    probatio.Required("duration_minutes", default=5): _number(*FAST_POLL_DURATION_RANGE),
+}
+_POLLING_SCHEMA = probatio.Schema(_POLLING_FIELDS)
+_SETUP_SCHEMA = probatio.Schema({**_GATEWAY_FIELDS, **_POLLING_FIELDS})
 _METER_SCHEMA = probatio.Schema(
     {
         probatio.Required("name"): TextSelector(),
@@ -393,7 +410,7 @@ class SatecConfigFlow(_WorkbookFlow, ConfigFlow, domain=DOMAIN):
 
     _gateway_title: str
     _gateway_data: dict[str, Any]
-    _scan_interval: int
+    _polling_options: dict[str, int]
 
     @classmethod
     @callback
@@ -413,12 +430,12 @@ class SatecConfigFlow(_WorkbookFlow, ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Collect the network endpoint and default polling interval."""
+        """Collect the network endpoint and normal polling intervals."""
         errors = {}
         if user_input is not None:
             try:
                 title, data = gateway_data(user_input)
-                interval = scan_interval(user_input)
+                options = polling_options(user_input)
             except ConfigurationError as err:
                 errors[err.field] = err.code
             else:
@@ -426,7 +443,7 @@ class SatecConfigFlow(_WorkbookFlow, ConfigFlow, domain=DOMAIN):
                 self._abort_if_unique_id_configured()
                 self._gateway_title = title
                 self._gateway_data = data
-                self._scan_interval = interval
+                self._polling_options = options
                 return await self.async_step_add_meters()
 
         return self.async_show_form(
@@ -479,7 +496,7 @@ class SatecConfigFlow(_WorkbookFlow, ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(
             title=self._gateway_title,
             data=self._gateway_data,
-            options={"scan_interval": self._scan_interval},
+            options=self._polling_options,
             subentries=[_as_subentry(meter) for meter in selected],
         )
 
@@ -575,7 +592,10 @@ class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["upload", "polling"])
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=["upload", "polling", "start_fast_poll", "stop_fast_poll"],
+        )
 
     async def async_step_polling(
         self, user_input: dict[str, Any] | None = None
@@ -583,18 +603,110 @@ class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
         errors = {}
         if user_input is not None:
             try:
-                interval = scan_interval(user_input)
+                options = polling_options({**self.config_entry.options, **user_input})
             except ConfigurationError as err:
                 errors[err.field] = err.code
             else:
                 return self.async_create_entry(
-                    title="", data={**self.config_entry.options, "scan_interval": interval}
+                    title="", data={**self.config_entry.options, **options}
                 )
         return self.async_show_form(
             step_id="polling",
             data_schema=self.add_suggested_values_to_schema(
-                _INTERVAL_SCHEMA,
+                _POLLING_SCHEMA,
                 user_input if user_input is not None else self.config_entry.options,
+            ),
+            errors=errors,
+            last_step=True,
+        )
+
+    async def async_step_start_fast_poll(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Start or replace temporary priority polling for selected meters."""
+        return self._fast_poll_form("start_fast_poll", user_input)
+
+    async def async_step_stop_fast_poll(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Restore normal polling for selected meters."""
+        return self._fast_poll_form("stop_fast_poll", user_input)
+
+    @callback
+    def _fast_poll_form(
+        self, step_id: str, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        entry = self.config_entry
+        if entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="gateway_not_loaded")
+
+        runtime = entry.runtime_data
+        loaded_ids = {meter.subentry.subentry_id for meter in runtime.meters}
+        meters = {
+            meter.subentry_id: meter
+            for meter in entry.subentries.values()
+            if meter.subentry_id in loaded_ids
+        }
+        if not meters:
+            return self.async_abort(reason="no_meters")
+
+        starting = step_id == "start_fast_poll"
+        errors = {}
+        if user_input is not None:
+            selected = set(user_input["meters"])
+            if not selected:
+                errors["meters"] = "no_meters_selected"
+            elif not selected <= meters.keys():
+                errors["meters"] = "meter_selection_changed"
+            elif starting:
+                try:
+                    interval, duration = fast_poll_settings(user_input)
+                except ConfigurationError as err:
+                    errors[err.field] = err.code
+                else:
+                    runtime.start_fast_poll(selected, interval, duration)
+                    return self.async_abort(reason="fast_poll_started")
+            else:
+                runtime.stop_fast_poll(selected)
+                return self.async_abort(reason="fast_poll_stopped")
+
+        visible_ids = meters.keys() if starting else runtime.fast_poll_subentry_ids
+        visible_meters = sorted(
+            (meter for meter_id, meter in meters.items() if meter_id in visible_ids),
+            key=lambda meter: meter.data["unit_id"],
+        )
+        if not visible_meters:
+            return self.async_abort(reason="no_fast_polling_meters")
+
+        schema = {
+            probatio.Required("meters"): SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        {
+                            "value": meter.subentry_id,
+                            "label": f"{meter.data['unit_id']} · {meter.title}",
+                        }
+                        for meter in visible_meters
+                    ],
+                    multiple=True,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
+        }
+        if starting:
+            schema.update(_FAST_POLL_FIELDS)
+        if user_input is not None:
+            user_input = {
+                **user_input,
+                "meters": [
+                    meter_id for meter_id in user_input["meters"] if meter_id in visible_ids
+                ],
+            }
+
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(schema), user_input
             ),
             errors=errors,
             last_step=True,

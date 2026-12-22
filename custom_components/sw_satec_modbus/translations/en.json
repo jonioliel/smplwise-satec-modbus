@@ -37,7 +37,12 @@
           "name": "Gateway name",
           "host": "IP address or hostname",
           "port": "Modbus TCP port",
-          "scan_interval": "Polling interval in seconds"
+          "scan_interval": "Priority interval (seconds)",
+          "detail_scan_interval": "Detail interval (seconds)"
+        },
+        "data_description": {
+          "scan_interval": "Applies to energy (kWh) and total active power.",
+          "detail_scan_interval": "Applies to the other electrical measurements. The default is 300 seconds."
         }
       },
       "add_meters": {
@@ -109,11 +114,37 @@
     "step": {
       "init": {
         "title": "Configure the SATEC gateway",
-        "menu_options": {"upload": "Import meters from Excel", "polling": "Change the polling interval"}
+        "menu_options": {
+          "upload": "Import meters from Excel",
+          "polling": "Change polling intervals",
+          "start_fast_poll": "Start fast polling",
+          "stop_fast_poll": "Stop fast polling"
+        }
       },
       "polling": {
-        "title": "Change the polling interval",
-        "data": {"scan_interval": "Polling interval in seconds"}
+        "title": "Change polling intervals",
+        "data": {
+          "scan_interval": "Priority interval (seconds)",
+          "detail_scan_interval": "Detail interval (seconds)"
+        },
+        "data_description": {
+          "scan_interval": "Applies to energy (kWh) and total active power.",
+          "detail_scan_interval": "Applies to the other electrical measurements. The default is 300 seconds."
+        }
+      },
+      "start_fast_poll": {
+        "title": "Start fast polling",
+        "description": "Temporarily sample energy (kWh) and total active power more often on the selected meters. Their normal interval resumes when the time is up.",
+        "data": {
+          "meters": "Meters on this gateway",
+          "interval_seconds": "Fast interval (seconds)",
+          "duration_minutes": "Duration (minutes)"
+        }
+      },
+      "stop_fast_poll": {
+        "title": "Stop fast polling",
+        "description": "Restore normal polling on the selected meters now.",
+        "data": {"meters": "Meters with fast polling active"}
       },
       "upload": {
         "title": "Upload a SATEC inventory",
@@ -138,10 +169,19 @@
       "invalid_integer": "Enter a whole number within the field's range.",
       "invalid_workbook": "The workbook could not be opened. Upload a valid .xlsx file.",
       "meter_model_mismatch": "The meter reported a different model. Check the model and unit ID.",
+      "meter_selection_changed": "The meter list changed. Select from the current list.",
+      "no_meters_selected": "Select at least one meter.",
       "serial_mismatch": "The meter reported a different serial number. Check the configured serial number and unit ID.",
       "workbook_too_large": "The workbook exceeds the size or sheet limits. Use a smaller workbook."
     },
-    "abort": {"import_changed": "The gateway or its unit IDs changed during the import. Start the import again."}
+    "abort": {
+      "fast_poll_started": "Fast polling started for the selected meters.",
+      "fast_poll_stopped": "Normal polling resumed for the selected meters.",
+      "gateway_not_loaded": "Fast polling is available when the gateway is loaded.",
+      "import_changed": "The gateway or its unit IDs changed during the import. Start the import again.",
+      "no_fast_polling_meters": "No meters on this gateway are using fast polling.",
+      "no_meters": "Add a meter to this gateway before starting fast polling."
+    }
   },
   "config_subentries": {
     "meter": {

@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from math import isfinite
 from struct import pack, unpack
-from typing import TypeAlias
+from typing import Literal, TypeAlias
 
 BFM_II_MODEL = "BFM II"
 BFM136_MODEL = "BFM136"
@@ -46,6 +46,7 @@ _MODEL_NAMES = {
 
 RegisterReader: TypeAlias = Callable[[int, int], Awaitable[Sequence[int]]]
 Measurements: TypeAlias = dict[tuple[str, int | None], float]
+MeasurementGroup: TypeAlias = Literal["priority", "detail"]
 
 # Zero-based PDU addresses from the corresponding SATEC Modbus guides.
 _IDENTIFICATION = 46080
@@ -352,6 +353,27 @@ async def async_read_electrical_measurements(
     A phase of None denotes a submeter total or an auxiliary measurement.
     Values use V, A, W, var, VA, percent, Hz and kWh.
     """
+    return await _async_read_measurements(read, identity, phases=phases, group=None)
+
+
+async def async_read_measurement_group(
+    read: RegisterReader,
+    identity: MeterIdentity,
+    *,
+    phases: tuple[int, ...] = (1, 2, 3),
+    group: MeasurementGroup,
+) -> Measurements:
+    """Read total active power and kWh, or the remaining electrical readings."""
+    return await _async_read_measurements(read, identity, phases=phases, group=group)
+
+
+async def _async_read_measurements(
+    read: RegisterReader,
+    identity: MeterIdentity,
+    *,
+    phases: tuple[int, ...],
+    group: MeasurementGroup | None,
+) -> Measurements:
     if any(type(phase) is not int or phase not in (1, 2, 3) for phase in phases):
         raise ValueError("Phases must be numbered 1, 2 or 3")
     if len(set(phases)) != len(phases):
@@ -371,20 +393,29 @@ async def async_read_electrical_measurements(
     signed = _float32 if identity.analog_float else _int32
     unsigned = _float32 if identity.analog_float else _uint32
 
-    total = await _read_words(read, _TOTAL_VALUES, 8)
-    frequency = await _read_words(read, _FREQUENCY, 2)
-    values: Measurements = {
-        ("power", None): signed(total, 0) * power_multiplier,
-        ("reactive_power", None): signed(total, 2) * power_multiplier,
-        ("apparent_power", None): unsigned(total, 4) * power_multiplier,
-        ("power_factor", None): signed(total, 6) / power_factor_divisor,
-        ("frequency", None): unsigned(frequency, 0) / frequency_divisor,
-    }
-    if identity.supports_energy:
+    # The first 32-bit total is active power. The next three belong to detail.
+    total_offset = 2 if group == "detail" else 0
+    total_count = 2 if group == "priority" else 8 - total_offset
+    total = await _read_words(read, _TOTAL_VALUES + total_offset, total_count)
+    values: Measurements = {}
+    if group != "detail":
+        values["power", None] = signed(total, 0) * power_multiplier
+    if group != "priority":
+        detail = total[2 - total_offset :]
+        frequency = await _read_words(read, _FREQUENCY, 2)
+        values.update(
+            {
+                ("reactive_power", None): signed(detail, 0) * power_multiplier,
+                ("apparent_power", None): unsigned(detail, 2) * power_multiplier,
+                ("power_factor", None): signed(detail, 4) / power_factor_divisor,
+                ("frequency", None): unsigned(frequency, 0) / frequency_divisor,
+            }
+        )
+    if group != "detail" and identity.supports_energy:
         energy = await _read_words(read, _TOTAL_ENERGY, 4)
         values["energy_import", None] = _energy_kwh(energy, 0, _TOTAL_ENERGY, identity)
         values["energy_export", None] = _energy_kwh(energy, 2, _TOTAL_ENERGY, identity)
-    if phases:
+    if group != "priority" and phases:
         # Power factor is the final group at offset 30, two words per phase.
         readings = await _read_words(read, _PHASE_VALUES, 30 + 2 * max(phases))
         for phase in phases:

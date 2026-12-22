@@ -28,6 +28,7 @@ async_read_pm135eh_standard_identity = _PROFILES["async_read_pm135eh_standard_id
 async_read_em133_identity = _PROFILES["async_read_em133_identity"]
 async_read_em133r_identity = _PROFILES["async_read_em133r_identity"]
 async_read_electrical_measurements = _PROFILES["async_read_electrical_measurements"]
+async_read_measurement_group = _PROFILES["async_read_measurement_group"]
 RegisterDataError = _PROFILES["RegisterDataError"]
 UnsupportedMeterError = _PROFILES["UnsupportedMeterError"]
 
@@ -69,6 +70,8 @@ class FakeReader:
 
     async def read(self, address: int, count: int) -> list[int]:
         self.calls.append((address, count))
+        if address == 14338:
+            return self.blocks[14336][2 : 2 + count]
         return self.blocks[address][:count]
 
 
@@ -145,6 +148,34 @@ class TestBfmProfiles(IsolatedAsyncioTestCase):
         self.assertEqual(reader.calls[-1], (13952, 34))
         self.assertNotIn(("voltage", 1), values)
         self.assertNotIn(("voltage", 3), values)
+
+    async def test_priority_requests_only_total_active_power_and_energy(self) -> None:
+        reader = FakeReader()
+        identity = await async_read_bfm_ii_identity(reader.read)
+        full = await async_read_electrical_measurements(reader.read, identity, phases=(2,))
+
+        reader.calls.clear()
+        priority = await async_read_measurement_group(
+            reader.read, identity, phases=(2,), group="priority"
+        )
+        self.assertEqual(reader.calls, [(14336, 2), (14720, 4)])
+        self.assertEqual(
+            priority,
+            {
+                ("power", None): -70_000,
+                ("energy_import", None): 98_765_432.1,
+                ("energy_export", None): 5.5,
+            },
+        )
+
+        reader.calls.clear()
+        detail = await async_read_measurement_group(
+            reader.read, identity, phases=(2,), group="detail"
+        )
+        self.assertEqual(reader.calls, [(14338, 6), (14468, 2), (13952, 34)])
+        self.assertEqual(detail["power", 2], 2000)
+        self.assertTrue(priority.keys().isdisjoint(detail))
+        self.assertEqual(priority | detail, full)
 
     async def test_bfm036_has_separate_identity_and_uses_the_bfm136_map(self) -> None:
         reader = FakeReader(model_id=36)
@@ -371,6 +402,16 @@ class TestPm135ehProfile(IsolatedAsyncioTestCase):
         self.assertEqual(values["energy_export", None], 55.5)
         self.assertEqual(values["energy_import", 2], 192.5)
 
+        reader.calls.clear()
+        priority = await async_read_measurement_group(reader.read, identity, group="priority")
+        self.assertEqual(reader.calls, [(14336, 2), (14720, 4)])
+        reader.calls.clear()
+        detail = await async_read_measurement_group(reader.read, identity, group="detail")
+        self.assertEqual(reader.calls, [(14338, 6), (14468, 2), (13952, 36), (14848, 6)])
+        self.assertEqual(detail["energy_import", 2], 192.5)
+        self.assertTrue(priority.keys().isdisjoint(detail))
+        self.assertEqual(priority | detail, values)
+
     async def test_analog_and_energy_word_formats_are_independent(self) -> None:
         reader = self.make_reader()
         reader.blocks[246] = [0b00010000]
@@ -569,6 +610,13 @@ class TestPm130PlusProfiles(IsolatedAsyncioTestCase):
                 self.assertEqual(values["power", 1], -1000)
                 self.assertEqual(values["frequency", None], 50.01)
                 self.assertFalse(any(key.startswith("energy_") for key, _ in values))
+
+                reader.calls.clear()
+                priority = await async_read_measurement_group(
+                    reader.read, identity, group="priority"
+                )
+                self.assertEqual(reader.calls, [(14336, 2)])
+                self.assertEqual(priority, {("power", None): -70_000})
 
     async def test_e_and_eh_use_whole_kwh_for_native_integer_energy(self) -> None:
         cases = (

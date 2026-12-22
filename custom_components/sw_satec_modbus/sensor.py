@@ -11,7 +11,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -193,6 +193,15 @@ class MeterMeasurement(CoordinatorEntity[MeterCoordinator], SensorEntity):
         self._measurement_key = description.key, phase
         location = f"l{phase}" if phase is not None else "total"
         self._attr_unique_id = f"{coordinator.subentry.subentry_id}:{location}:{description.key}"
+        self._last_measurement = self.available, self.native_value
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Write this sensor only when its own value or availability changes."""
+        measurement = self.available, self.native_value
+        if measurement != self._last_measurement:
+            self._last_measurement = measurement
+            self.async_write_ha_state()
 
     @property
     def available(self) -> bool:
@@ -246,5 +255,10 @@ class MeterDiagnostics(CoordinatorEntity[MeterCoordinator], SensorEntity):
             "reported_serial_number": serial,
             "serial_matches": matches,
             "format_confirmation_required": self.coordinator.format_confirmation_required,
-            "meter_online": reading is not None and self.coordinator.last_update_success,
+            "meter_online": self.coordinator.meter_online,
+            "poll_status": self.coordinator.poll_status,
+            "last_priority_read": self.coordinator.last_priority_read,
+            "last_detail_read": self.coordinator.last_detail_read,
+            "fast_poll_until": self.coordinator.fast_poll_until,
+            "fast_poll_interval": self.coordinator.fast_poll_interval,
         }

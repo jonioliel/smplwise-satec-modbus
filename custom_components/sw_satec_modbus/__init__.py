@@ -50,4 +50,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload the sensors and let Home Assistant release the shared link."""
     from homeassistant.const import Platform
 
-    return await hass.config_entries.async_unload_platforms(entry, [Platform.SENSOR])
+    if not await hass.config_entries.async_unload_platforms(entry, [Platform.SENSOR]):
+        return False
+    await entry.runtime_data.async_stop()
+    return True
