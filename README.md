@@ -2,8 +2,6 @@
 
 SW SATEC Modbus reads electricity meters through Modbus TCP and exposes each logical meter as a separate Home Assistant device. Its total and L1/L2/L3 sensors appear on the same device. Home Assistant manages the connection and its request queue.
 
-For Kamstrup meters on a wired M-Bus network, see [SW Kamstrup M-Bus](integrations/kamstrup/README.md) for its package and setup.
-
 ## 32-bit electricity profiles
 
 | Meter | Measurements |
