@@ -9,15 +9,27 @@ from ipaddress import ip_address
 import re
 from typing import Any
 
-from .const import MODEL_NAMES
+from .const import INTEGER_FORMAT_CONFIRMATION, INTEGER_FORMAT_MODELS, MODEL_NAMES
 from .workbook import MeterRow
 
 DEFAULT_PORT = 502
 
 _WORKBOOK_PROFILES = {
-    "BFMII": "bfm_ii",
-    "BFM136": "bfm136",
-    "PM135EH5": "pm135",
+    **{
+        re.sub(r"[\s-]+", "", label.upper()): profile
+        for profile, label in MODEL_NAMES.items()
+    },
+    "EM235": "em235",
+    "PM130P": "pm130p",
+    "PM130A": "pm130a",
+    "PM130E": "pm130e",
+    "PM130EH": "pm130eh",
+    "PM17XPRO": "pm17x_pro",
+    "PM172PRO": "pm17x_pro",
+    "PM174PRO": "pm17x_pro",
+    "PM175PRO": "pm17x_pro",
+    "PM335": "pm335_pro",
+    "PM335PRO5A": "pm335",
 }
 _INACTIVE_ROWS = frozenset({"spare", "not_installed", "not_connected"})
 _WORKBOOK_BLOCKERS = frozenset(
@@ -119,7 +131,7 @@ def meter_data(values: Mapping[str, Any]) -> dict[str, Any]:
     profile = values["profile"]
     if profile not in MODEL_NAMES:
         raise ConfigurationError("profile", "unsupported_profile")
-    return {
+    data = {
         "name": name,
         "profile": profile,
         "unit_id": _integer(values, "unit_id", 1, 247),
@@ -132,6 +144,9 @@ def meter_data(values: Mapping[str, Any]) -> dict[str, Any]:
             else None
         ),
     }
+    if profile in INTEGER_FORMAT_MODELS:
+        data[INTEGER_FORMAT_CONFIRMATION] = values.get(INTEGER_FORMAT_CONFIRMATION) is True
+    return data
 
 
 @dataclass(frozen=True)
@@ -150,6 +165,15 @@ class SkippedRow:
     row: int
     reasons: tuple[str, ...]
     detail: str = ""
+    name: str | None = None
+    unit_id: int | str | None = None
+
+
+def visible_import_issues(items: list[SkippedRow]) -> list[SkippedRow]:
+    """Always reveal named exclusions and limit anonymous diagnostics."""
+    named = [item for item in items if item.name]
+    anonymous = [item for item in items if not item.name]
+    return named + anonymous[:20]
 
 
 def workbook_source(endpoint: str | None) -> str:
@@ -189,28 +213,32 @@ def plan_import(
             reasons = (*reasons, "missing_name")
         if row.phase_count is None and "missing_phase_count" not in reasons:
             reasons = (*reasons, "missing_phase_count")
+        if not reasons:
+            try:
+                data = meter_data(
+                    {
+                        "name": row.name,
+                        "profile": profile,
+                        "unit_id": row.unit_id,
+                        "phases": row.phase_count,
+                        "physical_serial": row.serial,
+                        "route": row.route,
+                        "channel": row.channel,
+                    }
+                )
+            except ConfigurationError as err:
+                reasons = (f"invalid_{err.field}",)
+            else:
+                accepted[str(row.unit_id)] = ImportCandidate(row, data)
         if reasons:
             skipped.append(
-                SkippedRow(row.source_sheet, row.source_row, reasons, row.model or "")
+                SkippedRow(
+                    row.source_sheet,
+                    row.source_row,
+                    reasons,
+                    row.model or "",
+                    row.name,
+                    row.unit_id,
+                )
             )
-            continue
-
-        try:
-            data = meter_data(
-                {
-                    "name": row.name,
-                    "profile": profile,
-                    "unit_id": row.unit_id,
-                    "phases": row.phase_count,
-                    "physical_serial": row.serial,
-                    "route": row.route,
-                    "channel": row.channel,
-                }
-            )
-        except ConfigurationError as err:
-            skipped.append(
-                SkippedRow(row.source_sheet, row.source_row, (f"invalid_{err.field}",))
-            )
-            continue
-        accepted[str(row.unit_id)] = ImportCandidate(row, data)
     return accepted, sorted(skipped, key=lambda item: (item.sheet, item.row))

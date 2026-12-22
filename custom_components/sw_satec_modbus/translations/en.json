@@ -1,4 +1,26 @@
 {
+  "common": {
+    "import_reason_duplicate_channel": "Duplicate workbook channel",
+    "import_reason_duplicate_unit_id": "Duplicate Modbus unit ID",
+    "import_reason_existing_unit": "Already configured",
+    "import_reason_invalid_channel": "Invalid workbook channel",
+    "import_reason_invalid_endpoint": "Invalid workbook endpoint",
+    "import_reason_invalid_name": "Invalid meter name",
+    "import_reason_invalid_phase_count": "Invalid phase count",
+    "import_reason_invalid_phases": "Invalid phase count",
+    "import_reason_invalid_profile": "Unsupported meter model",
+    "import_reason_invalid_unit_id": "Invalid Modbus unit ID",
+    "import_reason_missing_model": "Meter model missing",
+    "import_reason_missing_name": "Meter name missing",
+    "import_reason_missing_phase_count": "Phase count missing",
+    "import_reason_missing_unit_id": "Modbus unit ID missing",
+    "import_reason_not_connected": "Marked as disconnected",
+    "import_reason_not_installed": "Marked as not installed",
+    "import_reason_spare": "Marked as a spare",
+    "import_reason_unrecognized_sheet": "Meter table not recognized",
+    "import_reason_unsupported_hvac": "HVAC profile unavailable",
+    "import_reason_unsupported_profile": "Unsupported meter model"
+  },
   "entity": {
     "sensor": {
       "energy_import": { "name": "Energy imported" },
@@ -36,7 +58,8 @@
           "physical_serial": "Expected meter serial number",
           "route": "Gateway route label",
           "channel": "Workbook channel",
-          "test_connection": "Test the meter before saving"
+          "test_connection": "Test the meter before saving",
+          "integer_format_confirmed": "PRO measurements and energy use 32-bit Integer format"
         },
         "data_description": {
           "route": "Optional inventory label, such as COM 4.",
@@ -56,8 +79,9 @@
       },
       "preview": {
         "title": "Review the meter import",
-        "description": "Workbook endpoint **{source}** maps to **{target}**. {eligible} meters are eligible, {other_endpoints} rows belong to other endpoints, and {skipped} items need attention. Showing {shown} review items. Meters marked ⚠ require your selection.\n\n{details}",
-        "data": {"meters": "Meters to add", "test_connection": "Test the first selected meter before saving"}
+        "description": "Workbook endpoint **{source}** maps to **{target}**. {eligible} meters can be added. {other_endpoints} rows belong to other endpoints. The list shows {shown} of {skipped} review items and includes every skipped meter with a name. Select any meters marked ⚠ that you want to add.\n\n{details}",
+        "data": {"meters": "Meters to add", "test_connection": "Test the first selected meter before saving", "integer_format_confirmed": "PRO measurements and energy use 32-bit Integer format"},
+        "data_description": {"integer_format_confirmed": "Select only after verifying the measurement and energy formats of the selected PM335, EM235 or PM17x PRO meters. When cleared, the meters are added with identity diagnostics and their measurements stay unavailable."}
       },
       "reconfigure": {
         "title": "Edit the SATEC gateway",
@@ -103,8 +127,9 @@
       },
       "preview": {
         "title": "Review the meter import",
-        "description": "Workbook endpoint **{source}** maps to **{target}**. {eligible} meters are eligible, {other_endpoints} rows belong to other endpoints, and {skipped} items need attention. Showing {shown} review items. Meters marked ⚠ require your selection.\n\n{details}",
-        "data": {"meters": "Meters to add", "test_connection": "Test the first selected meter before saving"}
+        "description": "Workbook endpoint **{source}** maps to **{target}**. {eligible} meters can be added. {other_endpoints} rows belong to other endpoints. The list shows {shown} of {skipped} review items and includes every skipped meter with a name. Select any meters marked ⚠ that you want to add.\n\n{details}",
+        "data": {"meters": "Meters to add", "test_connection": "Test the first selected meter before saving", "integer_format_confirmed": "PRO measurements and energy use 32-bit Integer format"},
+        "data_description": {"integer_format_confirmed": "Select only after verifying the measurement and energy formats of the selected PM335, EM235 or PM17x PRO meters. When cleared, the meters are added with identity diagnostics and their measurements stay unavailable."}
       }
     },
     "error": {
@@ -133,7 +158,8 @@
             "physical_serial": "Expected meter serial number",
             "route": "Gateway route label",
             "channel": "Workbook channel",
-            "test_connection": "Test the meter before saving"
+            "test_connection": "Test the meter before saving",
+            "integer_format_confirmed": "PRO measurements and energy use 32-bit Integer format"
           },
           "data_description": {
             "route": "Optional inventory label, such as COM 4.",
@@ -151,7 +177,8 @@
             "physical_serial": "Expected meter serial number",
             "route": "Gateway route label",
             "channel": "Workbook channel",
-            "test_connection": "Test the meter before saving"
+            "test_connection": "Test the meter before saving",
+            "integer_format_confirmed": "PRO measurements and energy use 32-bit Integer format"
           },
           "data_description": {
             "route": "Optional inventory label, such as COM 4.",

@@ -5,9 +5,11 @@ import unittest
 
 from custom_components.sw_satec_modbus.config_model import (
     ConfigurationError,
+    SkippedRow,
     gateway_data,
     plan_import,
     serial_matches,
+    visible_import_issues,
 )
 from custom_components.sw_satec_modbus.workbook import MeterRow
 
@@ -29,13 +31,47 @@ _METER = MeterRow(
 
 class ConfigModelTests(unittest.TestCase):
     def test_other_route_cannot_hide_duplicate_behind_unsupported_model(self):
-        other_route = replace(_METER, model="PM175", route="COM 5", source_row=9)
+        other_route = replace(_METER, model="Unknown model", route="COM 5", source_row=9)
 
         candidates, skipped = plan_import((_METER, other_route), "192.0.2.1", set())
 
         self.assertEqual(candidates, {})
         self.assertEqual([item.row for item in skipped], [7, 9])
         self.assertTrue(all("duplicate_unit_id" in item.reasons for item in skipped))
+        self.assertEqual(skipped[0].name, _METER.name)
+        self.assertEqual(skipped[0].unit_id, _METER.unit_id)
+
+    def test_named_exclusions_remain_visible_after_twenty_diagnostics(self):
+        anonymous = [SkippedRow("Meters", row, ("missing_name",)) for row in range(1, 26)]
+        named = SkippedRow("Meters", 26, ("unsupported_profile",), "Other model", "Shop", 73)
+
+        shown = visible_import_issues([*anonymous, named])
+
+        self.assertEqual(shown[0], named)
+        self.assertEqual(shown[1:], anonymous[:20])
+
+    def test_main_feeds_with_supported_models_are_eligible(self):
+        em133 = replace(_METER, model="EM133", unit_id=4)
+        pm175 = replace(_METER, model="PM175", unit_id=2)
+        pm174 = replace(_METER, model="PM174", unit_id=11)
+        pm335 = replace(_METER, model="PM335-5", unit_id=3)
+        pm335_pro = replace(_METER, model="PM335", unit_id=12)
+        unsupported_variant = replace(_METER, model="PM335-T", unit_id=13)
+
+        candidates, skipped = plan_import(
+            (em133, pm175, pm174, pm335, pm335_pro, unsupported_variant),
+            "192.0.2.1",
+            set(),
+        )
+
+        self.assertEqual([issue.unit_id for issue in skipped], [13])
+        self.assertEqual(candidates["2"].data["profile"], "pm175")
+        self.assertEqual(candidates["4"].data["profile"], "em133")
+        self.assertEqual(candidates["3"].data["profile"], "pm335")
+        self.assertFalse(candidates["3"].data["integer_format_confirmed"])
+        self.assertEqual(candidates["12"].data["profile"], "pm335_pro")
+        self.assertFalse(candidates["12"].data["integer_format_confirmed"])
+        self.assertEqual(candidates["11"].data["profile"], "pm174")
 
     def test_repeat_import_keeps_existing_units_and_other_endpoints_out(self):
         new_meter = replace(_METER, model="PM135EH-5", unit_id=22, source_row=8)

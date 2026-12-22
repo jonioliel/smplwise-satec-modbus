@@ -1,4 +1,26 @@
 {
+  "common": {
+    "import_reason_duplicate_channel": "ערוץ כפול בקובץ",
+    "import_reason_duplicate_unit_id": "כתובת Modbus כפולה",
+    "import_reason_existing_unit": "המונה כבר מוגדר",
+    "import_reason_invalid_channel": "ערוץ לא תקין בקובץ",
+    "import_reason_invalid_endpoint": "כתובת שער לא תקינה בקובץ",
+    "import_reason_invalid_name": "שם מונה לא תקין",
+    "import_reason_invalid_phase_count": "מספר פאזות לא תקין",
+    "import_reason_invalid_phases": "מספר פאזות לא תקין",
+    "import_reason_invalid_profile": "דגם מונה לא נתמך",
+    "import_reason_invalid_unit_id": "כתובת Modbus לא תקינה",
+    "import_reason_missing_model": "חסר דגם מונה",
+    "import_reason_missing_name": "חסר שם מונה",
+    "import_reason_missing_phase_count": "חסר מספר פאזות",
+    "import_reason_missing_unit_id": "חסרה כתובת Modbus",
+    "import_reason_not_connected": "מסומן כמנותק",
+    "import_reason_not_installed": "מסומן כלא מותקן",
+    "import_reason_spare": "מסומן כשמור",
+    "import_reason_unrecognized_sheet": "טבלת המונים לא זוהתה",
+    "import_reason_unsupported_hvac": "אין פרופיל מונה מיזוג זמין",
+    "import_reason_unsupported_profile": "דגם מונה לא נתמך"
+  },
   "entity": {
     "sensor": {
       "energy_import": { "name": "אנרגיה נצרכת" },
@@ -36,7 +58,8 @@
           "physical_serial": "מספר סידורי צפוי",
           "route": "שם נתיב בשער",
           "channel": "ערוץ בקובץ Excel",
-          "test_connection": "בדיקת המונה לפני השמירה"
+          "test_connection": "בדיקת המונה לפני השמירה",
+          "integer_format_confirmed": "מדידות ואנרגיה במוני PRO מוגדרות כ־32 ביט Integer"
         },
         "data_description": {
           "route": "תווית אופציונלית מרשימת המונים, למשל COM 4.",
@@ -56,8 +79,9 @@
       },
       "preview": {
         "title": "סקירת המונים לפני ייבוא",
-        "description": "כתובת המקור **{source}** משויכת לשער **{target}**. אפשר לייבא {eligible} מונים. {other_endpoints} שורות שייכות לכתובות אחרות. נמצאו {skipped} פריטים לטיפול, מהם מוצגים {shown}. מונים המסומנים ⚠ דורשים בחירה ידנית.\n\n{details}",
-        "data": {"meters": "מונים להוספה", "test_connection": "בדיקת המונה הראשון שנבחר לפני השמירה"}
+        "description": "כתובת המקור **{source}** משויכת לשער **{target}**. אפשר להוסיף {eligible} מונים. {other_endpoints} שורות שייכות לכתובות אחרות. מוצגים {shown} מתוך {skipped} פריטים לבדיקה, כולל כל המונים בעלי שם שלא ייובאו. יש לבחור ידנית מונים מסומנים ב־⚠ שברצונך להוסיף.\n\n{details}",
+        "data": {"meters": "מונים להוספה", "test_connection": "בדיקת המונה הראשון שנבחר לפני השמירה", "integer_format_confirmed": "מדידות ואנרגיה במוני PRO מוגדרות כ־32 ביט Integer"},
+        "data_description": {"integer_format_confirmed": "יש לסמן אחרי שבדקת את פורמט המדידות והאנרגיה במוני PM335, EM235 או PM17x PRO שנבחרו. כשהאפשרות כבויה, המונים יתווספו עם פרטי זיהוי והמדידות יישארו לא זמינות."}
       },
       "reconfigure": {
         "title": "עריכת שער SATEC",
@@ -103,8 +127,9 @@
       },
       "preview": {
         "title": "סקירת המונים לפני ייבוא",
-        "description": "כתובת המקור **{source}** משויכת לשער **{target}**. אפשר לייבא {eligible} מונים. {other_endpoints} שורות שייכות לכתובות אחרות. נמצאו {skipped} פריטים לטיפול, מהם מוצגים {shown}. מונים המסומנים ⚠ דורשים בחירה ידנית.\n\n{details}",
-        "data": {"meters": "מונים להוספה", "test_connection": "בדיקת המונה הראשון שנבחר לפני השמירה"}
+        "description": "כתובת המקור **{source}** משויכת לשער **{target}**. אפשר להוסיף {eligible} מונים. {other_endpoints} שורות שייכות לכתובות אחרות. מוצגים {shown} מתוך {skipped} פריטים לבדיקה, כולל כל המונים בעלי שם שלא ייובאו. יש לבחור ידנית מונים מסומנים ב־⚠ שברצונך להוסיף.\n\n{details}",
+        "data": {"meters": "מונים להוספה", "test_connection": "בדיקת המונה הראשון שנבחר לפני השמירה", "integer_format_confirmed": "מדידות ואנרגיה במוני PRO מוגדרות כ־32 ביט Integer"},
+        "data_description": {"integer_format_confirmed": "יש לסמן אחרי שבדקת את פורמט המדידות והאנרגיה במוני PM335, EM235 או PM17x PRO שנבחרו. כשהאפשרות כבויה, המונים יתווספו עם פרטי זיהוי והמדידות יישארו לא זמינות."}
       }
     },
     "error": {
@@ -133,7 +158,8 @@
             "physical_serial": "מספר סידורי צפוי",
             "route": "שם נתיב בשער",
             "channel": "ערוץ בקובץ Excel",
-            "test_connection": "בדיקת המונה לפני השמירה"
+            "test_connection": "בדיקת המונה לפני השמירה",
+            "integer_format_confirmed": "מדידות ואנרגיה במוני PRO מוגדרות כ־32 ביט Integer"
           },
           "data_description": {
             "route": "תווית אופציונלית מרשימת המונים, למשל COM 4.",
@@ -151,7 +177,8 @@
             "physical_serial": "מספר סידורי צפוי",
             "route": "שם נתיב בשער",
             "channel": "ערוץ בקובץ Excel",
-            "test_connection": "בדיקת המונה לפני השמירה"
+            "test_connection": "בדיקת המונה לפני השמירה",
+            "integer_format_confirmed": "מדידות ואנרגיה במוני PRO מוגדרות כ־32 ביט Integer"
           },
           "data_description": {
             "route": "תווית אופציונלית מרשימת המונים, למשל COM 4.",

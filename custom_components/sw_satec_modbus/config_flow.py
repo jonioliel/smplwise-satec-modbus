@@ -38,6 +38,7 @@ from homeassistant.helpers.selector import (
     SelectSelectorMode,
     TextSelector,
 )
+from homeassistant.helpers.translation import async_get_translations
 
 from .config_model import (
     DEFAULT_PORT,
@@ -50,19 +51,20 @@ from .config_model import (
     plan_import,
     scan_interval,
     serial_matches,
+    visible_import_issues,
     workbook_source,
 )
-from .const import DEFAULT_SCAN_INTERVAL, DOMAIN, MODEL_NAMES, SUBENTRY_METER
-from .coordinator import async_probe_bfm_ii, async_probe_bfm136, async_probe_pm135
+from .const import (
+    DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
+    INTEGER_FORMAT_CONFIRMATION,
+    INTEGER_FORMAT_MODELS,
+    MODEL_NAMES,
+    SUBENTRY_METER,
+)
+from .coordinator import async_probe_meter
 from .profiles import UnsupportedMeterError
 from .workbook import WorkbookImport, WorkbookImportError, parse_workbook
-
-_PREVIEW_LIMIT = 20
-_PROBES = {
-    "bfm_ii": async_probe_bfm_ii,
-    "bfm136": async_probe_bfm136,
-    "pm135": async_probe_pm135,
-}
 
 
 def _number(minimum: int, maximum: int) -> NumberSelector:
@@ -96,6 +98,7 @@ _METER_SCHEMA = probatio.Schema(
         probatio.Optional("physical_serial"): TextSelector(),
         probatio.Optional("route"): TextSelector(),
         probatio.Optional("channel"): _number(1, 247),
+        probatio.Optional(INTEGER_FORMAT_CONFIRMATION, default=False): BooleanSelector(),
         probatio.Optional("test_connection", default=False): BooleanSelector(),
     }
 )
@@ -135,9 +138,10 @@ async def _probe_meter(
     gateway: Mapping[str, Any],
     meter: dict[str, Any],
 ) -> None:
-    probe = _PROBES[meter["profile"]]
     try:
-        identity = await probe(hass, gateway["host"], gateway["port"], meter["unit_id"])
+        identity = await async_probe_meter(
+            hass, gateway["host"], gateway["port"], meter["unit_id"], meter["profile"]
+        )
     except UnsupportedMeterError as err:
         raise ConfigurationError("base", "meter_model_mismatch") from err
     except (ModbusError, OSError, ValueError, HomeAssistantError) as err:
@@ -155,12 +159,27 @@ def _preview_text(value: str) -> str:
     return re.sub(r"([\\`*_\[\]()#~])", r"\\\1", escape(line, quote=False))
 
 
-def _skips_text(items: list[SkippedRow]) -> str:
+def _skips_text(items: list[SkippedRow], translations: Mapping[str, str]) -> str:
     lines = []
-    for item in items[:_PREVIEW_LIMIT]:
-        reasons = ", ".join(reason.replace("_", " ") for reason in item.reasons)
-        suffix = f" · {_preview_text(item.detail)}" if item.detail else ""
-        lines.append(f"- {_preview_text(item.sheet)} · {item.row} · {reasons}{suffix}")
+    for item in items:
+        parts = []
+        if item.name:
+            parts.append(_preview_text(item.name))
+        if item.unit_id is not None:
+            parts.append(f"ID {_preview_text(str(item.unit_id))}")
+        parts.extend((_preview_text(item.sheet), str(item.row)))
+        if item.detail:
+            parts.append(_preview_text(item.detail))
+        parts.append(
+            ", ".join(
+                translations.get(
+                    f"component.{DOMAIN}.common.import_reason_{reason}",
+                    reason.replace("_", " "),
+                )
+                for reason in item.reasons
+            )
+        )
+        lines.append("- " + " · ".join(parts))
     return "\n".join(lines)
 
 
@@ -265,17 +284,35 @@ class _WorkbookFlow(ConfigEntryBaseFlow):
         candidates, skipped = plan_import(
             self._workbook.meters, self._source, self._existing_units()
         )
+        listed = {
+            (item.sheet, item.row, reason)
+            for item in skipped
+            for reason in item.reasons
+        }
         skipped += [
-            SkippedRow(issue.source_sheet, issue.source_row, (issue.code,), issue.detail)
+            SkippedRow(
+                issue.source_sheet,
+                issue.source_row,
+                (issue.code,),
+                issue.detail,
+                issue.name,
+                issue.unit_id,
+            )
             for issue in self._workbook.issues
+            if (issue.source_sheet, issue.source_row, issue.code) not in listed
         ]
+        shown = visible_import_issues(skipped)
         errors = {}
         if user_input is not None:
             chosen = user_input.get("meters", [])
             if any(key not in candidates for key in chosen):
                 errors["base"] = "import_changed"
             else:
-                selected = [candidates[key].data for key in dict.fromkeys(chosen)]
+                selected = [dict(candidates[key].data) for key in dict.fromkeys(chosen)]
+                if user_input.get(INTEGER_FORMAT_CONFIRMATION) is True:
+                    for meter in selected:
+                        if meter["profile"] in INTEGER_FORMAT_MODELS:
+                            meter[INTEGER_FORMAT_CONFIRMATION] = True
                 if selected and user_input.get("test_connection"):
                     try:
                         await _probe_meter(self.hass, self._gateway(), selected[0])
@@ -306,12 +343,26 @@ class _WorkbookFlow(ConfigEntryBaseFlow):
                 ),
                 probatio.Optional("test_connection", default=False): BooleanSelector(),
             }
+            if any(
+                candidate.data["profile"] in INTEGER_FORMAT_MODELS
+                for candidate in candidates.values()
+            ):
+                schema[probatio.Optional(INTEGER_FORMAT_CONFIRMATION, default=False)] = (
+                    BooleanSelector()
+                )
             if user_input is not None:
                 user_input = {
                     **user_input,
                     "meters": [key for key in chosen if key in candidates],
                 }
 
+        translations = (
+            await async_get_translations(
+                self.hass, self.hass.config.language, "common", {DOMAIN}
+            )
+            if shown
+            else {}
+        )
         return self.async_show_form(
             step_id="preview",
             data_schema=self.add_suggested_values_to_schema(
@@ -324,7 +375,7 @@ class _WorkbookFlow(ConfigEntryBaseFlow):
                 "target": _preview_text(endpoint_key(self._gateway())),
                 "eligible": str(len(candidates)),
                 "skipped": str(len(skipped)),
-                "shown": str(min(len(skipped), _PREVIEW_LIMIT)),
+                "shown": str(len(shown)),
                 "other_endpoints": str(
                     sum(
                         count
@@ -332,7 +383,7 @@ class _WorkbookFlow(ConfigEntryBaseFlow):
                         if source != self._source
                     )
                 ),
-                "details": _skips_text(skipped),
+                "details": _skips_text(shown, translations),
             },
         )
 

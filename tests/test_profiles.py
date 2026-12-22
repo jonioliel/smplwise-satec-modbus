@@ -15,7 +15,18 @@ _PROFILES = runpy.run_path(
 )
 async_read_bfm_ii_identity = _PROFILES["async_read_bfm_ii_identity"]
 async_read_bfm136_identity = _PROFILES["async_read_bfm136_identity"]
+async_read_bfm036_identity = _PROFILES["async_read_bfm036_identity"]
+async_read_pm130p_identity = _PROFILES["async_read_pm130p_identity"]
+async_read_pm130a_identity = _PROFILES["async_read_pm130a_identity"]
+async_read_pm130e_identity = _PROFILES["async_read_pm130e_identity"]
+async_read_pm130eh_identity = _PROFILES["async_read_pm130eh_identity"]
+async_read_pm135p_identity = _PROFILES["async_read_pm135p_identity"]
+async_read_pm135a_identity = _PROFILES["async_read_pm135a_identity"]
+async_read_pm135e_identity = _PROFILES["async_read_pm135e_identity"]
 async_read_pm135eh_identity = _PROFILES["async_read_pm135eh_identity"]
+async_read_pm135eh_standard_identity = _PROFILES["async_read_pm135eh_standard_identity"]
+async_read_em133_identity = _PROFILES["async_read_em133_identity"]
+async_read_em133r_identity = _PROFILES["async_read_em133r_identity"]
 async_read_electrical_measurements = _PROFILES["async_read_electrical_measurements"]
 RegisterDataError = _PROFILES["RegisterDataError"]
 UnsupportedMeterError = _PROFILES["UnsupportedMeterError"]
@@ -134,6 +145,19 @@ class TestBfmProfiles(IsolatedAsyncioTestCase):
         self.assertEqual(reader.calls[-1], (13952, 34))
         self.assertNotIn(("voltage", 1), values)
         self.assertNotIn(("voltage", 3), values)
+
+    async def test_bfm036_has_separate_identity_and_uses_the_bfm136_map(self) -> None:
+        reader = FakeReader(model_id=36)
+        identity = await async_read_bfm036_identity(reader.read)
+
+        values = await async_read_electrical_measurements(reader.read, identity)
+
+        self.assertEqual(identity.model_name, "BFM036")
+        self.assertEqual(values["power", 1], -1000)
+        self.assertEqual(values["energy_import", None], 98_765_432.1)
+        self.assertNotIn(("energy_import", 1), values)
+        with self.assertRaisesRegex(UnsupportedMeterError, "received 36"):
+            await async_read_bfm136_identity(reader.read)
 
     async def test_phase_reads_are_skipped_for_a_totals_only_meter(self) -> None:
         reader = FakeReader()
@@ -362,3 +386,228 @@ class TestPm135ehProfile(IsolatedAsyncioTestCase):
         reader.blocks[14720] = encode_float_words(float("nan"), 0.25)
         with self.assertRaisesRegex(RegisterDataError, "Invalid Float32 measurement"):
             await async_read_electrical_measurements(reader.read, identity, phases=())
+
+    async def test_pm135_p_and_a_read_only_instantaneous_measurements(self) -> None:
+        for model_id, read_identity, name in (
+            (13510, async_read_pm135p_identity, "PM135P"),
+            (13511, async_read_pm135a_identity, "PM135A"),
+        ):
+            with self.subTest(model_id=model_id):
+                reader = self.make_reader(model_id)
+                del reader.blocks[46116]
+                del reader.blocks[2378]
+                del reader.blocks[14720]
+                del reader.blocks[14848]
+
+                identity = await read_identity(reader.read)
+                values = await async_read_electrical_measurements(reader.read, identity)
+
+                self.assertEqual(identity.model_name, name)
+                self.assertFalse(identity.supports_energy)
+                self.assertEqual(values["power", None], -78_000)
+                self.assertEqual(values["voltage", 1], 230)
+                self.assertFalse(any(key.startswith("energy_") for key, _ in values))
+
+    async def test_standard_pm135e_and_eh_preserve_native_kwh(self) -> None:
+        for model_id, read_identity, name in (
+            (13520, async_read_pm135e_identity, "PM135E"),
+            (13530, async_read_pm135eh_standard_identity, "PM135EH"),
+            (13531, async_read_pm135eh_standard_identity, "PM135EH"),
+            (13532, async_read_pm135eh_standard_identity, "PM135EH"),
+        ):
+            with self.subTest(model_id=model_id):
+                reader = self.make_reader(model_id)
+                del reader.blocks[46116]
+
+                identity = await read_identity(reader.read)
+                values = await async_read_electrical_measurements(reader.read, identity)
+
+                self.assertEqual(identity.model_name, name)
+                self.assertTrue(identity.supports_energy)
+                self.assertEqual(values["energy_import", None], 87_654.0)
+                self.assertEqual(values["energy_export", None], 55.0)
+                self.assertEqual(values["energy_import", 3], 321.0)
+
+
+class TestEm133Profile(IsolatedAsyncioTestCase):
+    def make_reader(self, model_id: int = 13330) -> FakeReader:
+        reader = FakeReader(model_id=model_id)
+        reader.blocks.update(
+            {
+                246: [0],
+                2305: [10],
+                2324: [1],
+                2378: [1],
+                2390: [1],
+                2393: [4],
+                14720: encode_words(12_345_678, 154_321),
+                14848: encode_words(
+                    1_111_112, 2_221_223, 3_331_334,  # Imported kWh L1–L3
+                    123, 456, 789,  # Imported kvarh L1–L3
+                    111, 222, 333,  # Total kVAh L1–L3
+                    11_111, 22_222, 33_333,  # Exported kWh L1–L3
+                ),
+            }
+        )
+        del reader.blocks[46209]
+        return reader
+
+    async def test_32_bit_integer_energy_uses_the_configured_decimal_places(self) -> None:
+        reader = self.make_reader()
+
+        identity = await async_read_em133_identity(reader.read)
+
+        self.assertEqual(identity.model_name, "EM133")
+        self.assertEqual(identity.energy_decimals, 4)
+        self.assertTrue(identity.phase_energy_enabled)
+        self.assertTrue(identity.phase_export_supported)
+        self.assertEqual(
+            reader.calls,
+            [(46080, 4), (46100, 2), (246, 1), (2305, 1), (2324, 1),
+             (2378, 1), (2390, 1), (2393, 1)],
+        )
+        reader.calls.clear()
+
+        values = await async_read_electrical_measurements(reader.read, identity)
+
+        self.assertEqual(
+            reader.calls,
+            [(14336, 8), (14468, 2), (14720, 4), (13952, 36), (14848, 24)],
+        )
+        self.assertEqual(values["voltage", 1], 230.1)
+        self.assertEqual(values["power", 1], -1000)
+        self.assertEqual(values["energy_import", None], 1234.5678)
+        self.assertEqual(values["energy_export", None], 15.4321)
+        self.assertEqual(values["energy_import", 1], 111.1112)
+        self.assertEqual(values["energy_import", 2], 222.1223)
+        self.assertEqual(values["energy_import", 3], 333.1334)
+        self.assertEqual(values["energy_export", 1], 1.1111)
+        self.assertEqual(values["energy_export", 2], 2.2222)
+        self.assertEqual(values["energy_export", 3], 3.3333)
+
+    async def test_float_energy_uses_kwh_and_skips_disabled_phase_energy(self) -> None:
+        reader = self.make_reader()
+        reader.blocks[246] = [0x10]
+        reader.blocks[2378] = [0]
+        reader.blocks[14720] = encode_float_words(111.25, 12.5)
+        del reader.blocks[2393]
+        del reader.blocks[14848]
+
+        identity = await async_read_em133_identity(reader.read)
+        values = await async_read_electrical_measurements(reader.read, identity)
+
+        self.assertEqual(values["energy_import", None], 111.25)
+        self.assertEqual(values["energy_export", None], 12.5)
+        self.assertNotIn(("energy_import", 1), values)
+        self.assertNotIn(("energy_export", 1), values)
+
+    async def test_model_and_energy_scale_must_be_confirmed(self) -> None:
+        reader = self.make_reader(model_id=13340)
+        with self.assertRaisesRegex(UnsupportedMeterError, "received 13340"):
+            await async_read_em133_identity(reader.read)
+
+        reader = self.make_reader()
+        reader.blocks[2393] = [65535]
+        with self.assertRaisesRegex(RegisterDataError, "2393: invalid energy decimal places"):
+            await async_read_em133_identity(reader.read)
+
+    async def test_em133r_gets_its_distinct_energy_decimal_register(self) -> None:
+        reader = self.make_reader(13340)
+        del reader.blocks[2393]
+        reader.blocks[2391] = [2]
+
+        identity = await async_read_em133r_identity(reader.read)
+        values = await async_read_electrical_measurements(reader.read, identity)
+
+        self.assertEqual(identity.model_name, "EM133-R")
+        self.assertIn((2391, 1), reader.calls)
+        self.assertEqual(values["energy_import", None], 123_456.78)
+        self.assertEqual(values["energy_export", None], 1543.21)
+        self.assertEqual(values["energy_import", 1], 11111.12)
+        self.assertEqual(values["energy_export", 3], 333.33)
+
+
+class TestPm130PlusProfiles(IsolatedAsyncioTestCase):
+    def make_reader(self, model_id: int) -> FakeReader:
+        reader = FakeReader(model_id=model_id)
+        reader.blocks.update(
+            {
+                246: [0],
+                2305: [10],
+                2324: [1],
+                2378: [1],
+                2390: [1],
+                46114: [0],
+                14720: encode_words(123_456, 54),
+                14848: encode_words(123, 456, 789),
+            }
+        )
+        return reader
+
+    async def test_no_energy_requests_for_p_and_a(self) -> None:
+        cases = (
+            (13010, async_read_pm130p_identity, "PM130P PLUS"),
+            (13011, async_read_pm130a_identity, "PM130A PLUS"),
+        )
+        for model_id, read_identity, model_name in cases:
+            with self.subTest(model_id=model_id):
+                reader = self.make_reader(model_id)
+                del reader.blocks[2378]
+                del reader.blocks[14720]
+                del reader.blocks[14848]
+                # Energy format bits do not apply to P or A.
+                reader.blocks[246] = [0x30]
+
+                identity = await read_identity(reader.read)
+                reader.calls.clear()
+                values = await async_read_electrical_measurements(reader.read, identity)
+
+                self.assertEqual(identity.model_name, model_name)
+                self.assertFalse(identity.supports_energy)
+                self.assertEqual(reader.calls, [(14336, 8), (14468, 2), (13952, 36)])
+                self.assertEqual(values["voltage", 1], 230.1)
+                self.assertEqual(values["power", 1], -1000)
+                self.assertEqual(values["frequency", None], 50.01)
+                self.assertFalse(any(key.startswith("energy_") for key, _ in values))
+
+    async def test_e_and_eh_use_whole_kwh_for_native_integer_energy(self) -> None:
+        cases = (
+            (13020, async_read_pm130e_identity, "PM130E PLUS"),
+            (13030, async_read_pm130eh_identity, "PM130EH PLUS"),
+            (13031, async_read_pm130eh_identity, "PM130EH PLUS"),
+            (13032, async_read_pm130eh_identity, "PM130EH PLUS"),
+        )
+        for model_id, read_identity, model_name in cases:
+            with self.subTest(model_id=model_id):
+                reader = self.make_reader(model_id)
+
+                identity = await read_identity(reader.read)
+                values = await async_read_electrical_measurements(reader.read, identity)
+
+                self.assertEqual(identity.model_name, model_name)
+                self.assertTrue(identity.supports_energy)
+                self.assertEqual(values["energy_import", None], 123_456.0)
+                self.assertEqual(values["energy_export", None], 54.0)
+                self.assertEqual(values["energy_import", 2], 456.0)
+                self.assertNotIn(("energy_export", 2), values)
+                self.assertIn((14848, 6), reader.calls)
+
+    async def test_dc_capable_units_are_checked_and_dc_is_rejected(self) -> None:
+        reader = self.make_reader(13030)
+        reader.blocks[46114] = [1]
+        reader.blocks[2395] = [1]
+
+        with self.assertRaisesRegex(UnsupportedMeterError, "requires AC mode"):
+            await async_read_pm130eh_identity(reader.read)
+        self.assertEqual(reader.calls, [(46080, 4), (46100, 2), (46114, 1), (2395, 1)])
+
+        reader.blocks[2395] = [0]
+        identity = await async_read_pm130eh_identity(reader.read)
+        self.assertEqual(identity.model_name, "PM130EH PLUS")
+
+    async def test_variant_is_confirmed_before_consulting_ac_dc_mode(self) -> None:
+        reader = self.make_reader(13010)
+
+        with self.assertRaisesRegex(UnsupportedMeterError, "received 13010"):
+            await async_read_pm130a_identity(reader.read)
+        self.assertEqual(reader.calls, [(46080, 4)])

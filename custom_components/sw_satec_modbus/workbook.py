@@ -60,6 +60,8 @@ class ImportIssue:
     source_row: int
     code: str
     detail: str
+    name: str | None = None
+    unit_id: int | str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,7 +238,14 @@ def _parse_meter(
         if name or serial or unit_id is not None:
             code = "invalid_unit_id" if raw_unit else "missing_unit_id"
             issues.append(
-                ImportIssue(sheet_name, row_number, code, "Expected a Slave ID from 1 to 247")
+                ImportIssue(
+                    sheet_name,
+                    row_number,
+                    code,
+                    "Expected a Slave ID from 1 to 247",
+                    name=name,
+                    unit_id=raw_unit,
+                )
             )
         return None
 
@@ -311,7 +320,12 @@ def _flag_duplicates(meters: list[MeterRow], issues: list[ImportIssue]) -> list[
             for index in indexes:
                 meter = meters[index]
                 meters[index] = replace(meter, review=(*meter.review, code))
-                issues.append(ImportIssue(meter.source_sheet, meter.source_row, code, detail))
+                issues.append(
+                    ImportIssue(
+                        meter.source_sheet, meter.source_row, code, detail,
+                        name=meter.name, unit_id=meter.unit_id,
+                    )
+                )
     return meters
 
 

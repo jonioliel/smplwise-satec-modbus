@@ -99,6 +99,7 @@ class WorkbookTests(unittest.TestCase):
         self.assertEqual(
             [(issue.source_row, issue.code) for issue in result.issues], [(7, "missing_unit_id")]
         )
+        self.assertEqual((result.issues[0].name, result.issues[0].unit_id), ("מיזוג ג", None))
 
     def test_duplicates_and_malformed_slave_ids_are_reported(self):
         book = Workbook()
@@ -120,6 +121,10 @@ class WorkbookTests(unittest.TestCase):
         self.assertEqual(
             [issue.source_row for issue in result.issues if issue.code == "invalid_unit_id"],
             [6, 7],
+        )
+        self.assertEqual(
+            [(issue.name, issue.unit_id) for issue in result.issues if issue.code == "invalid_unit_id"],
+            [("ד", "248"), ("ה", "=43")],
         )
 
     def test_invalid_workbook(self):

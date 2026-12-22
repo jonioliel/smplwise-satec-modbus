@@ -2,15 +2,21 @@
 
 SW SATEC Modbus reads electricity meters through Modbus TCP and exposes each logical meter as a separate Home Assistant device. Devices with multiple phases have a child device for each configured phase. Home Assistant manages the connection and its request queue.
 
-## Pilot profiles
+## 32-bit electricity profiles
 
 | Meter | Measurements |
 | --- | --- |
-| SATEC BFM II | Meter-level and per-phase electrical measurements, plus meter-level import and export kWh |
-| SATEC BFM136 | Meter-level and per-phase electrical measurements, plus meter-level import and export kWh |
-| SATEC PM135EH-5 | Meter-level and per-phase electrical measurements, plus meter-level import and export kWh. Optional phase import kWh when enabled in the meter |
+| BFM II, BFM-DFR, BFM036, BFM136 | Meter-level and per-phase readings and total import/export kWh. BFM-DFR uses the electrical registers in the BFM II guide. |
+| EM133, EM133-R | Electrical readings and total import/export kWh. Optional phase import/export energy when enabled in the meter. |
+| PM130 PLUS P/A/E/EH, PM135 P/A/E/EH, PM135EH-5 | Electrical readings in supported AC configurations. E and EH include total import/export kWh and optional phase import kWh. The workbook-specific PM135EH-5 verifies the 5 A input. |
+| PM172 P/E/EH, PM174, PM175 | Electrical readings. PM172E/EH, PM174 and PM175 include total import/export kWh and optional phase import energy. |
+| PM180 and EDL180, EM720, EM920 | Standard electrical readings and total import/export kWh. EDL180 uses the PM180 identity. EM720 supports the documented primary-energy mode and EM920 supports the regular firmware family. |
+| EM235 PRO, PM172/174/175 PRO, PM335 PRO, PM335-5 | Electrical readings and total import/export kWh in the manufacturer's native 32-bit Integer format. The PM335-5 workbook profile verifies the 5 A input. |
+| PMU PRO | Electrical measurements in the documented integer mode. This unit does not expose cumulative kWh in the integration. |
 
-All measurement values use the manufacturer's 32-bit register maps. PM135 decoding follows the meter's configured integer or IEEE 754 format. The integration uses Modbus reads only. The initial release targets translated or native Modbus TCP. Other SATEC model rows and thermal meter rows appear in the Excel preview while awaiting a verified profile.
+Measurements use the manufacturer's 32-bit maps. The integration reads Modbus TCP, including through an RTU-to-TCP gateway, and checks the reported device identity before publishing values. EM132, EM920-CN and other revisions without a confirmed map or identity for this integration are pending. Thermal meters still need their site-specific ETC-II mapping.
+
+For EM235, PM17x PRO and PM335, verify in SATEC PAS that both **analog measurements and energy** use **32-bit Integer**. Select the format confirmation when importing those units, or set it later in each meter's configuration. When confirmation is absent, the meter is registered and identity diagnostics remain available. Its measurement sensors remain unavailable. [SATEC PRO operation guide](https://www.satec-global.com/wp-content/uploads/2025/09/PRO_Series_Installation__Operation_Manual-1.pdf#page=144)
 
 ## Installation
 
@@ -18,7 +24,7 @@ Use Home Assistant Core 2026.11 or later. Go to **Settings → Marketplace → A
 
 Open **Settings → Devices & services → Add integration → SW SATEC Modbus**. Enter the gateway hostname or address and its TCP port. Then add a meter manually, upload a supported XLSX workbook, or finish and add meters later from the gateway entry.
 
-Excel import shows eligible and skipped rows before saving. It imports the selected source endpoint and retains the existing meter for a Unit ID that has already been added. Use the meter's reconfigure action to edit that meter. If the diagnostic reports a serial mismatch, confirm the physical mapping and correct the meter settings. Its measurement entities stay unavailable while the serial numbers differ.
+Excel import shows eligible rows and identifies skipped meters by workbook row, name, Unit ID and reason where present. It imports the selected source endpoint and retains the existing meter for a Unit ID that has already been added. After updating an existing installation, import the same workbook again to add newly supported models. Use the meter's reconfigure action to edit an existing meter. If the diagnostic reports a serial mismatch, confirm the physical mapping and correct the meter settings. Its measurement entities stay unavailable while the serial numbers differ.
 
 ## Pilot checks
 

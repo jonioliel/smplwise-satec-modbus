@@ -8,18 +8,46 @@ from typing import TypeAlias
 
 BFM_II_MODEL = "BFM II"
 BFM136_MODEL = "BFM136"
+BFM036_MODEL = "BFM036"
 PM135EH_MODEL = "PM135EH-5"
+PM175_MODEL = "PM175"
+EM133_MODEL = "EM133"
 _PM135EH_MODEL_IDS = (13530, 13531, 13532)
+_EM133_MODEL_ID = 13330
+_EM133R_MODEL_ID = 13340
+_PM130EH_MODEL_IDS = (13030, 13031, 13032)
 _MODEL_NAMES = {
     15400: BFM_II_MODEL,
     136: BFM136_MODEL,
-    **dict.fromkeys(_PM135EH_MODEL_IDS, PM135EH_MODEL),
+    36: BFM036_MODEL,
+    13010: "PM130P PLUS",
+    13011: "PM130A PLUS",
+    13020: "PM130E PLUS",
+    **dict.fromkeys(_PM130EH_MODEL_IDS, "PM130EH PLUS"),
+    13510: "PM135P",
+    13511: "PM135A",
+    13520: "PM135E",
+    **dict.fromkeys(_PM135EH_MODEL_IDS, "PM135EH"),
+    17210: "PM172P",
+    17220: "PM172E",
+    17230: "PM172EH",
+    17400: "PM174",
+    17500: PM175_MODEL,
+    17550: "PM17x PRO",
+    18000: "PM180",
+    72000: "EM720",
+    92000: "EM920",
+    23000: "PMU PRO",
+    13550: "PM335 PRO",
+    13250: "EM235 PRO",
+    _EM133_MODEL_ID: EM133_MODEL,
+    _EM133R_MODEL_ID: "EM133-R",
 }
 
 RegisterReader: TypeAlias = Callable[[int, int], Awaitable[Sequence[int]]]
 Measurements: TypeAlias = dict[tuple[str, int | None], float]
 
-# Zero-based PDU addresses from the SATEC BFM-II, BFM136 and PM135 guides.
+# Zero-based PDU addresses from the corresponding SATEC Modbus guides.
 _IDENTIFICATION = 46080
 _FIRMWARE = 46100
 _BFM_PT_RATIO = 46209
@@ -29,12 +57,17 @@ _FREQUENCY = 14468
 _TOTAL_ENERGY = 14720
 _MAX_ENERGY_RAW = 999_999_999
 _PM135EH_CURRENT_INPUT_RANGE = 46116
-_PM135EH_PT_RATIO = 2305
-_PM135EH_PT_MULTIPLIER = 2324
-_PM135EH_REGISTER_FORMAT = 246
-_PM135EH_PHASE_ENERGY_MODE = 2378
-_PM135EH_DEVICE_RESOLUTION = 2390
-_PM135EH_PHASE_ENERGY = 14848
+_PM130_CT_TYPE = 46114
+_PM130_AC_DC_MODE = 2376 + 19
+_PT_RATIO = 2305
+_PT_MULTIPLIER = 2324
+_REGISTER_FORMAT = 246
+_PHASE_ENERGY_MODE = 2378
+_DEVICE_RESOLUTION = 2390
+_EM133_ENERGY_DECIMALS = 2376 + 17
+_EM133R_ENERGY_DECIMALS = 2376 + 15
+_PHASE_IMPORT_ENERGY = 14848
+_PHASE_EXPORT_ENERGY_OFFSET = 18
 
 
 class RegisterDataError(ValueError):
@@ -58,11 +91,16 @@ class MeterIdentity:
     analog_float: bool = False
     energy_float: bool = False
     phase_energy_enabled: bool = False
+    energy_decimals: int = 1
+    phase_export_supported: bool = False
+    supports_energy: bool = True
+    power_decimals: int = 0
+    model_name_override: str | None = None
 
     @property
     def model_name(self) -> str:
         """Return the SATEC model name for this profile."""
-        return _MODEL_NAMES[self.model_id]
+        return self.model_name_override or _MODEL_NAMES[self.model_id]
 
 
 async def _read_words(
@@ -120,14 +158,21 @@ async def _read_pt_ratio(read: RegisterReader, address: int) -> int:
 
 async def async_read_bfm_ii_identity(read: RegisterReader) -> MeterIdentity:
     """Read shared chassis metadata and confirm the BFM-II model ID."""
-    identification = await _read_identification(read, (15400,))
-    pt_ratio = await _read_pt_ratio(read, _BFM_PT_RATIO)
-    return MeterIdentity(*identification, pt_ratio)
+    return await _read_bfm_identity(read, 15400)
 
 
 async def async_read_bfm136_identity(read: RegisterReader) -> MeterIdentity:
     """Read shared chassis metadata and confirm the BFM136 model ID."""
-    identification = await _read_identification(read, (136,))
+    return await _read_bfm_identity(read, 136)
+
+
+async def async_read_bfm036_identity(read: RegisterReader) -> MeterIdentity:
+    """Read shared chassis metadata and confirm the BFM036 model ID."""
+    return await _read_bfm_identity(read, 36)
+
+
+async def _read_bfm_identity(read: RegisterReader, model_id: int) -> MeterIdentity:
+    identification = await _read_identification(read, (model_id,))
     pt_ratio = await _read_pt_ratio(read, _BFM_PT_RATIO)
     return MeterIdentity(*identification, pt_ratio)
 
@@ -140,21 +185,133 @@ async def async_read_pm135eh_identity(read: RegisterReader) -> MeterIdentity:
         raise UnsupportedMeterError(
             f"Expected PM135EH 5 A current inputs, received {current_input} A"
         )
-    (register_format,) = await _read_words(read, _PM135EH_REGISTER_FORMAT, 1)
+    return await _read_configurable_identity(
+        read, identification, model_name_override=PM135EH_MODEL
+    )
+
+
+async def async_read_pm135p_identity(read: RegisterReader) -> MeterIdentity:
+    """Confirm a PM135P with native instantaneous measurements."""
+    identification = await _read_identification(read, (13510,))
+    return await _read_configurable_identity(read, identification, supports_energy=False)
+
+
+async def async_read_pm135a_identity(read: RegisterReader) -> MeterIdentity:
+    """Confirm a PM135A with native instantaneous measurements."""
+    identification = await _read_identification(read, (13511,))
+    return await _read_configurable_identity(read, identification, supports_energy=False)
+
+
+async def async_read_pm135e_identity(read: RegisterReader) -> MeterIdentity:
+    """Confirm a PM135E and read its 32-bit settings."""
+    identification = await _read_identification(read, (13520,))
+    return await _read_configurable_identity(read, identification)
+
+
+async def async_read_pm135eh_standard_identity(read: RegisterReader) -> MeterIdentity:
+    """Confirm the PM135EH without limiting its current input to 5 A."""
+    identification = await _read_identification(read, _PM135EH_MODEL_IDS)
+    return await _read_configurable_identity(read, identification)
+
+
+async def async_read_em133_identity(read: RegisterReader) -> MeterIdentity:
+    """Confirm a standard EM133 and read its 32-bit encoding and energy scale."""
+    identification = await _read_identification(read, (_EM133_MODEL_ID,))
+    return await _read_configurable_identity(
+        read,
+        identification,
+        energy_decimals_register=_EM133_ENERGY_DECIMALS,
+        phase_export_supported=True,
+    )
+
+
+async def async_read_em133r_identity(read: RegisterReader) -> MeterIdentity:
+    """Confirm an EM133-R and read its variant-specific energy scale."""
+    identification = await _read_identification(read, (_EM133R_MODEL_ID,))
+    return await _read_configurable_identity(
+        read,
+        identification,
+        energy_decimals_register=_EM133R_ENERGY_DECIMALS,
+        phase_export_supported=True,
+    )
+
+
+async def async_read_pm130p_identity(read: RegisterReader) -> MeterIdentity:
+    """Confirm an AC PM130P PLUS and read its 32-bit settings."""
+    return await _read_pm130_identity(read, (13010,), supports_energy=False)
+
+
+async def async_read_pm130a_identity(read: RegisterReader) -> MeterIdentity:
+    """Confirm an AC PM130A PLUS and read its 32-bit settings."""
+    return await _read_pm130_identity(read, (13011,), supports_energy=False)
+
+
+async def async_read_pm130e_identity(read: RegisterReader) -> MeterIdentity:
+    """Confirm an AC PM130E PLUS and read its 32-bit settings."""
+    return await _read_pm130_identity(read, (13020,), supports_energy=True)
+
+
+async def async_read_pm130eh_identity(read: RegisterReader) -> MeterIdentity:
+    """Confirm an AC PM130EH PLUS and read its 32-bit settings."""
+    return await _read_pm130_identity(read, _PM130EH_MODEL_IDS, supports_energy=True)
+
+
+async def _read_pm130_identity(
+    read: RegisterReader, expected_models: tuple[int, ...], *, supports_energy: bool
+) -> MeterIdentity:
+    identification = await _read_identification(read, expected_models)
+    (ct_type,) = await _read_words(read, _PM130_CT_TYPE, 1)
+    if ct_type in (1, 3):  # HACS and direct current sensor input variants
+        (mode,) = await _read_words(read, _PM130_AC_DC_MODE, 1)
+        if mode == 1:
+            raise UnsupportedMeterError("The PM130 PLUS profile requires AC mode")
+        if mode != 0:
+            raise RegisterDataError(f"Register {_PM130_AC_DC_MODE}: invalid AC/DC mode")
+    elif ct_type not in (0, 2, 0xFFFF):
+        raise RegisterDataError(f"Register {_PM130_CT_TYPE}: unknown current input type")
+    # The CT type word was reserved before the AC/DC feature was introduced.
+    return await _read_configurable_identity(
+        read, identification, supports_energy=supports_energy
+    )
+
+
+async def _read_configurable_identity(
+    read: RegisterReader,
+    identification: tuple[int, int, int, int],
+    *,
+    energy_decimals_register: int | None = None,
+    phase_export_supported: bool = False,
+    supports_energy: bool = True,
+    model_name_override: str | None = None,
+) -> MeterIdentity:
+    """Read the common encoding and resolution settings for PM13x and EM133 meters."""
+    (register_format,) = await _read_words(read, _REGISTER_FORMAT, 1)
     analog_format = register_format & 0b11
-    energy_format = (register_format >> 4) & 0b11
+    energy_format = (register_format >> 4) & 0b11 if supports_energy else 0
     if analog_format not in (0, 1) or energy_format not in (0, 1):
-        raise RegisterDataError("Register 246: unsupported 32-bit format")
+        raise RegisterDataError(f"Register {_REGISTER_FORMAT}: unsupported 32-bit format")
 
-    pt_ratio = await _read_pt_ratio(read, _PM135EH_PT_RATIO)
-    (pt_multiplier,) = await _read_words(read, _PM135EH_PT_MULTIPLIER, 1)
+    pt_ratio = await _read_pt_ratio(read, _PT_RATIO)
+    (pt_multiplier,) = await _read_words(read, _PT_MULTIPLIER, 1)
     if pt_multiplier not in (1, 10):
-        raise RegisterDataError("Register 2324: invalid PT ratio multiplier")
+        raise RegisterDataError(f"Register {_PT_MULTIPLIER}: invalid PT ratio multiplier")
 
-    (phase_energy_mode,) = await _read_words(read, _PM135EH_PHASE_ENERGY_MODE, 1)
-    (resolution,) = await _read_words(read, _PM135EH_DEVICE_RESOLUTION, 1)
-    if phase_energy_mode not in (0, 1) or resolution not in (0, 1):
-        raise RegisterDataError("Invalid PM135EH resolution or phase energy setting")
+    phase_energy_mode = 0
+    if supports_energy:
+        (phase_energy_mode,) = await _read_words(read, _PHASE_ENERGY_MODE, 1)
+        if phase_energy_mode not in (0, 1):
+            raise RegisterDataError(f"Register {_PHASE_ENERGY_MODE}: invalid phase energy mode")
+    (resolution,) = await _read_words(read, _DEVICE_RESOLUTION, 1)
+    if resolution not in (0, 1):
+        raise RegisterDataError(f"Register {_DEVICE_RESOLUTION}: invalid resolution")
+
+    energy_decimals = 0
+    if energy_decimals_register is not None and not energy_format:
+        (energy_decimals,) = await _read_words(read, energy_decimals_register, 1)
+        if not 0 <= energy_decimals <= 4:
+            raise RegisterDataError(
+                f"Register {energy_decimals_register}: invalid energy decimal places"
+            )
     return MeterIdentity(
         *identification,
         pt_ratio * pt_multiplier,
@@ -162,6 +319,10 @@ async def async_read_pm135eh_identity(read: RegisterReader) -> MeterIdentity:
         analog_float=bool(analog_format),
         energy_float=bool(energy_format),
         phase_energy_enabled=bool(phase_energy_mode),
+        energy_decimals=energy_decimals,
+        phase_export_supported=phase_export_supported,
+        supports_energy=supports_energy,
+        model_name_override=model_name_override,
     )
 
 
@@ -177,8 +338,7 @@ def _energy_kwh(
         maximum = _MAX_ENERGY_RAW
     if not 0 <= value <= maximum:
         raise RegisterDataError(f"Register {address + offset}: invalid energy counter")
-    divisor = 1 if identity.model_id in _PM135EH_MODEL_IDS else 10
-    return value / divisor
+    return value / (10**identity.energy_decimals)
 
 
 async def async_read_electrical_measurements(
@@ -204,6 +364,8 @@ async def async_read_electrical_measurements(
     voltage_divisor = 10 if fine_voltage_power else 1
     current_divisor = 100 if high_resolution else 1
     power_multiplier = 1.0 if fine_voltage_power else 1000.0
+    if not identity.analog_float:
+        power_multiplier /= 10**identity.power_decimals
     power_factor_divisor = 0.01 if identity.analog_float else 10
     frequency_divisor = 1 if identity.analog_float else 100
     signed = _float32 if identity.analog_float else _int32
@@ -211,16 +373,17 @@ async def async_read_electrical_measurements(
 
     total = await _read_words(read, _TOTAL_VALUES, 8)
     frequency = await _read_words(read, _FREQUENCY, 2)
-    energy = await _read_words(read, _TOTAL_ENERGY, 4)
     values: Measurements = {
         ("power", None): signed(total, 0) * power_multiplier,
         ("reactive_power", None): signed(total, 2) * power_multiplier,
         ("apparent_power", None): unsigned(total, 4) * power_multiplier,
         ("power_factor", None): signed(total, 6) / power_factor_divisor,
         ("frequency", None): unsigned(frequency, 0) / frequency_divisor,
-        ("energy_import", None): _energy_kwh(energy, 0, _TOTAL_ENERGY, identity),
-        ("energy_export", None): _energy_kwh(energy, 2, _TOTAL_ENERGY, identity),
     }
+    if identity.supports_energy:
+        energy = await _read_words(read, _TOTAL_ENERGY, 4)
+        values["energy_import", None] = _energy_kwh(energy, 0, _TOTAL_ENERGY, identity)
+        values["energy_export", None] = _energy_kwh(energy, 2, _TOTAL_ENERGY, identity)
     if phases:
         # Power factor is the final group at offset 30, two words per phase.
         readings = await _read_words(read, _PHASE_VALUES, 30 + 2 * max(phases))
@@ -242,10 +405,21 @@ async def async_read_electrical_measurements(
                     ),
                 }
             )
-        if identity.phase_energy_enabled:
-            energy_by_phase = await _read_words(read, _PM135EH_PHASE_ENERGY, 2 * max(phases))
+        if identity.supports_energy and identity.phase_energy_enabled:
+            count = 2 * max(phases)
+            if identity.phase_export_supported:
+                count += _PHASE_EXPORT_ENERGY_OFFSET
+            energy_by_phase = await _read_words(read, _PHASE_IMPORT_ENERGY, count)
             for phase in phases:
+                offset = 2 * (phase - 1)
                 values["energy_import", phase] = _energy_kwh(
-                    energy_by_phase, 2 * (phase - 1), _PM135EH_PHASE_ENERGY, identity
+                    energy_by_phase, offset, _PHASE_IMPORT_ENERGY, identity
                 )
+                if identity.phase_export_supported:
+                    values["energy_export", phase] = _energy_kwh(
+                        energy_by_phase,
+                        _PHASE_EXPORT_ENERGY_OFFSET + offset,
+                        _PHASE_IMPORT_ENERGY,
+                        identity,
+                    )
     return values

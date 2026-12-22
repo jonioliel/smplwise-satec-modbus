@@ -18,7 +18,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .config_model import serial_matches
-from .const import DOMAIN, MODEL_NAMES
+from .const import DOMAIN, MODEL_NAMES, POWER_ONLY_MODELS
 from .coordinator import MeterCoordinator
 
 
@@ -58,12 +58,14 @@ _POWER_SENSORS = (
         native_unit_of_measurement="%",
     ),
 )
-_TOTAL_SENSORS = _POWER_SENSORS + (
+_INSTANTANEOUS_TOTAL_SENSORS = _POWER_SENSORS + (
     MeterSensorDescription(
         key="frequency",
         device_class=SensorDeviceClass.FREQUENCY,
         native_unit_of_measurement="Hz",
     ),
+)
+_TOTAL_ENERGY_SENSORS = (
     MeterSensorDescription(
         key="energy_import",
         translation_key="energy_import",
@@ -79,7 +81,7 @@ _TOTAL_SENSORS = _POWER_SENSORS + (
         native_unit_of_measurement="kWh",
     ),
 )
-_PHASE_ENERGY = MeterSensorDescription(
+_PHASE_ENERGY_IMPORT = MeterSensorDescription(
     key="energy_import",
     translation_key="energy_import",
     device_class=SensorDeviceClass.ENERGY,
@@ -87,6 +89,32 @@ _PHASE_ENERGY = MeterSensorDescription(
     native_unit_of_measurement="kWh",
     entity_registry_enabled_default=False,
 )
+_PHASE_ENERGY_EXPORT = MeterSensorDescription(
+    key="energy_export",
+    translation_key="energy_export",
+    device_class=SensorDeviceClass.ENERGY,
+    state_class=SensorStateClass.TOTAL_INCREASING,
+    native_unit_of_measurement="kWh",
+    entity_registry_enabled_default=False,
+)
+_PHASE_IMPORT_MODELS = {
+    "em133",
+    "em133r",
+    "em235",
+    "pm130e",
+    "pm130eh",
+    "pm135",
+    "pm135e",
+    "pm135eh",
+    "pm172e",
+    "pm172eh",
+    "pm174",
+    "pm175",
+    "pm17x_pro",
+    "pm335",
+    "pm335_pro",
+}
+_PHASE_EXPORT_MODELS = {"em133", "em133r"}
 
 
 async def async_setup_entry(
@@ -111,9 +139,12 @@ async def async_setup_entry(
             device_info=meter_info,
         )
         coordinator.parent_device_id = parent.id
+        totals = _INSTANTANEOUS_TOTAL_SENSORS
+        if coordinator.profile not in POWER_ONLY_MODELS:
+            totals += _TOTAL_ENERGY_SENSORS
         entities: list[SensorEntity] = [
             MeterMeasurement(coordinator, description, meter_info)
-            for description in _TOTAL_SENSORS
+            for description in totals
         ]
         entities.append(MeterDiagnostics(coordinator, meter_info))
         if len(coordinator.phases) == 1:
@@ -132,8 +163,14 @@ async def async_setup_entry(
                     MeterMeasurement(coordinator, description, phase_info, phase)
                     for description in _PHASE_SENSORS + _POWER_SENSORS
                 )
-                if coordinator.profile == "pm135":
-                    entities.append(MeterMeasurement(coordinator, _PHASE_ENERGY, phase_info, phase))
+                if coordinator.profile in _PHASE_IMPORT_MODELS:
+                    entities.append(
+                        MeterMeasurement(coordinator, _PHASE_ENERGY_IMPORT, phase_info, phase)
+                    )
+                if coordinator.profile in _PHASE_EXPORT_MODELS:
+                    entities.append(
+                        MeterMeasurement(coordinator, _PHASE_ENERGY_EXPORT, phase_info, phase)
+                    )
         async_add_entities(entities, config_subentry_id=subentry_id)
 
 
@@ -208,5 +245,6 @@ class MeterDiagnostics(CoordinatorEntity[MeterCoordinator], SensorEntity):
             "expected_serial_number": expected,
             "reported_serial_number": serial,
             "serial_matches": matches,
+            "format_confirmation_required": self.coordinator.format_confirmation_required,
             "meter_online": reading is not None and self.coordinator.last_update_success,
         }
