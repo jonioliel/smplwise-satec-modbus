@@ -32,13 +32,21 @@ On update, existing phase sensors move to the meter device with their entity IDs
 
 Each gateway schedules one Modbus poll at a time. Total active power defaults to 300 seconds and can use a shorter configured interval. Cumulative import/export kWh, voltage, current, frequency, phase power and other measurements have an interval of at least 300 seconds. Existing installations that used the old combined priority interval start with the new five-minute power default. The gateway skips missed deadlines and backs off failed meters. Actual cadence depends on the bus and the number of responding meters.
 
-In the gateway's options, select **Change polling intervals** to adjust either interval. **Start fast polling** requests a temporary interval for total active power on selected meters for a fixed number of minutes. The override ends automatically or through **Stop fast polling**. The temporary override is cleared if Home Assistant restarts or the gateway reloads.
+In the gateway's options, select **Change polling intervals** to adjust either interval. **Start fast power polling** requests a temporary interval for total active power on selected meters. The override expires automatically, or you can end it with **Stop fast power polling**. Reloading the gateway or restarting Home Assistant clears the override.
 
 In the gateway's **Returned energy** options, clear the global checkbox to stop registering and polling returned-energy (export kWh) sensors. Select any individual meters that should still report export. Existing installations retain export by default. Re-enabling the setting keeps existing export entity IDs and history, and restores only entities disabled by this setting. The meter diagnostic reports the effective policy in `energy_export_enabled`.
 
-The **Modbus unit** diagnostic includes `poll_status`, `last_priority_read` for total active power, `last_detail_read` for energy and the other readings, `fast_poll_until` and `fast_poll_interval`. Use these read timestamps to verify freshness even when a measurement remains at the same numeric value. For the PRO profiles with automatic detection, `analog_format` and `energy_format` report the detected formats. `format_detection_pending` indicates that a poll could not determine one or both formats. `communication_error` means a read failed to reach the unit.
+The **Modbus unit** diagnostic includes `poll_status`, `last_priority_read` for total active power, `last_detail_read` for energy and the other readings, `fast_poll_until` and `fast_poll_interval`. When power is polled faster than the five-minute default, updates that only change the power read timestamp are limited to once per minute. Poll status changes appear immediately. Use the gateway's downloaded diagnostics to assess the actual refresh interval. For the PRO profiles with automatic detection, `analog_format` and `energy_format` report the detected formats. `format_detection_pending` indicates that a poll could not determine one or both formats. `communication_error` means a read failed to reach the unit.
 
-## Pilot checks
+## 10-second power pilot
+
+1. On a gateway representative of your busiest Modbus path, open its entry menu and select **Download diagnostics** for a baseline. In the gateway's options, select **Start 10-second power pilot** and choose about 10 meters. For 20 minutes, the pilot targets a 10-second refresh of total active power. The pilot accepts up to 20 meters per gateway. If fast polling is already active on this gateway, end it before starting the pilot.
+2. When power is polled faster than the five-minute default, the asynchronous scheduler paces its requests to target 70% occupancy for the integration's gateway work. The actual power refresh interval can stretch as the gateway gets busy or meters time out.
+3. After at least five minutes, select **Download diagnostics** again while the pilot is running. Check the rolling window, estimated polling occupancy, timeouts, and actual per-meter power refresh intervals. Start with the 95th-percentile interval for the selected meters and compare it with the 10-second target. Compare occupancy and timeouts with the baseline and check Home Assistant CPU and Recorder activity before adding meters or repeating the pilot on another gateway.
+
+Use **Stop fast power polling** to end the pilot early. The regular power interval resumes when the pilot expires.
+
+## Validate a new meter
 
 Start with one confirmed Unit ID and compare the serial number, voltage, active power and increasing energy counter against a known-good reading. Check that the total and phase entities appear on the meter device, the configured meter survives a repeat import, and the values recover after a temporary loss of communication. Only add more meters after the shared gateway's response times and polling interval are understood.
 

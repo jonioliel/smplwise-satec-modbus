@@ -116,6 +116,7 @@
           "upload": "Import meters from Excel",
           "polling": "Change polling intervals",
           "export_energy": "Returned energy",
+          "start_power_pilot": "Start 10-second power pilot",
           "start_fast_poll": "Start fast power polling",
           "stop_fast_poll": "Stop fast power polling"
         }
@@ -138,6 +139,11 @@
           "export_energy_enabled": "Enable returned energy for all supported meters",
           "export_energy_meters": "Meters to keep enabled when the global setting is off"
         }
+      },
+      "start_power_pilot": {
+        "title": "Start 10-second power pilot",
+        "description": "Choose up to {max_meters} meters. The gateway targets a {interval_seconds}-second interval for total active power for {duration_minutes} minutes. Use Stop fast power polling to end the pilot early.",
+        "data": {"meters": "Meters on this gateway"}
       },
       "start_fast_poll": {
         "title": "Start fast power polling",
@@ -177,11 +183,15 @@
       "meter_model_mismatch": "The meter reported a different model. Check the model and unit ID.",
       "meter_selection_changed": "The meter list changed. Select from the current list.",
       "invalid_export_energy_setting": "Choose whether to enable returned energy for all supported meters.",
+      "fast_poll_already_active": "Fast power polling is active on this gateway. Use Stop fast power polling before starting the pilot.",
+      "pilot_already_active": "A power pilot is already running on this gateway. Wait for it to finish or use Stop fast power polling.",
+      "pilot_meter_limit": "Select up to 20 meters on this gateway.",
       "no_meters_selected": "Select at least one meter.",
       "serial_mismatch": "The meter reported a different serial number. Check the configured serial number and unit ID.",
       "workbook_too_large": "The workbook exceeds the size or sheet limits. Use a smaller workbook."
     },
     "abort": {
+      "power_pilot_started": "The pilot is running on the selected meters. The target interval for total active power is {interval_seconds} seconds for {duration_minutes} minutes.",
       "fast_poll_started": "Reading total active power every {interval_seconds} seconds for {duration_minutes} minutes on the selected meters.",
       "fast_poll_stopped": "Normal total active power polling resumed for the selected meters.",
       "gateway_not_loaded": "Fast power polling is available when the gateway is loaded.",

@@ -73,7 +73,13 @@ from .const import (
     POWER_ONLY_MODELS,
     SUBENTRY_METER,
 )
-from .coordinator import async_probe_meter
+from .coordinator import (
+    POWER_PILOT_DURATION,
+    POWER_PILOT_INTERVAL,
+    POWER_PILOT_MAX_METERS,
+    PowerPilotError,
+    async_probe_meter,
+)
 from .profiles import UnsupportedMeterError
 from .workbook import WorkbookImport, WorkbookImportError, parse_workbook
 
@@ -591,6 +597,7 @@ class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
                 "upload",
                 "polling",
                 "export_energy",
+                "start_power_pilot",
                 "start_fast_poll",
                 "stop_fast_poll",
             ],
@@ -679,6 +686,12 @@ class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
             last_step=True,
         )
 
+    async def async_step_start_power_pilot(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Run the bounded total active power pilot on selected meters."""
+        return self._fast_poll_form("start_power_pilot", user_input)
+
     async def async_step_start_fast_poll(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -710,6 +723,16 @@ class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
             return self.async_abort(reason="no_meters")
 
         starting = step_id == "start_fast_poll"
+        piloting = step_id == "start_power_pilot"
+        pilot_details = (
+            {
+                "interval_seconds": str(POWER_PILOT_INTERVAL),
+                "duration_minutes": str(POWER_PILOT_DURATION // 60),
+                "max_meters": str(POWER_PILOT_MAX_METERS),
+            }
+            if piloting
+            else None
+        )
         errors = {}
         if user_input is not None:
             selected = set(user_input["meters"])
@@ -717,13 +740,25 @@ class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
                 errors["meters"] = "no_meters_selected"
             elif not selected <= meters.keys():
                 errors["meters"] = "meter_selection_changed"
+            elif piloting:
+                try:
+                    runtime.start_power_pilot(selected)
+                except PowerPilotError as err:
+                    errors["base"] = err.code
+                else:
+                    return self.async_abort(
+                        reason="power_pilot_started",
+                        description_placeholders=pilot_details,
+                    )
             elif starting:
                 try:
                     interval, duration = fast_poll_settings(user_input)
+                    runtime.start_fast_poll(selected, interval, duration)
                 except ConfigurationError as err:
                     errors[err.field] = err.code
+                except PowerPilotError as err:
+                    errors["base"] = err.code
                 else:
-                    runtime.start_fast_poll(selected, interval, duration)
                     return self.async_abort(
                         reason="fast_poll_started",
                         description_placeholders={
@@ -735,7 +770,9 @@ class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
                 runtime.stop_fast_poll(selected)
                 return self.async_abort(reason="fast_poll_stopped")
 
-        visible_ids = meters.keys() if starting else runtime.fast_poll_subentry_ids
+        visible_ids = (
+            meters.keys() if starting or piloting else runtime.fast_poll_subentry_ids
+        )
         visible_meters = sorted(
             (meter for meter_id, meter in meters.items() if meter_id in visible_ids),
             key=lambda meter: meter.data["unit_id"],
@@ -774,6 +811,7 @@ class SatecOptionsFlow(_WorkbookFlow, OptionsFlow):
                 probatio.Schema(schema), user_input
             ),
             errors=errors,
+            description_placeholders=pilot_details,
             last_step=True,
         )
 

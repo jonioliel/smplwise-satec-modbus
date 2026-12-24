@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from .advanced_profiles import (
 from .config_model import export_energy_enabled, serial_matches, stored_polling_options
 from .const import (
     AUTO_FORMAT_MODELS,
+    DEFAULT_POWER_SCAN_INTERVAL,
     DOMAIN,
     MODEL_NAMES,
     POWER_ONLY_MODELS,
@@ -53,6 +55,7 @@ from .pm335_profile import (
     async_read_pm335_pro_identity,
     async_read_pmu_pro_identity,
 )
+from .poll_metrics import GatewayPollMetrics, PollOutcome
 from .profiles import (
     MeasurementGroup,
     Measurements,
@@ -76,7 +79,12 @@ from .profiles import (
     async_read_pm135p_identity,
 )
 
+POWER_PILOT_INTERVAL = 10
+POWER_PILOT_DURATION = 20 * 60
+POWER_PILOT_MAX_METERS = 20
+
 _LOGGER = logging.getLogger(__name__)
+_FAST_PACING_MAX_UTILIZATION = 0.70
 _RESPONSE_TIMEOUT = 3
 _IDENTITY_INTERVAL = 900
 _MAX_PRIORITY_POLLS = 4
@@ -176,6 +184,14 @@ class _PollSlot:
         self.failures += 1
         delay = min(300, max(15, self.interval) * 2 ** min(self.failures - 1, 5))
         self.retry_at = now + max(self.interval, delay)
+
+
+class PowerPilotError(ValueError):
+    """Explain why the gateway could not start fast polling."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class _SerialMismatchError(ValueError):
@@ -290,7 +306,7 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
             self.detail.requested_at = min(self.detail.requested_at, now)
         self._wake()
 
-    async def async_poll(self, group: MeasurementGroup) -> None:
+    async def async_poll(self, group: MeasurementGroup) -> PollOutcome:
         """Refresh one measurement group and apply failure backoff."""
         reader = self.unit.read_holding_registers
         slot = self.priority if group == "priority" else self.detail
@@ -301,7 +317,7 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
             # Both groups depend on the same identity. Retry via the priority slot.
             self._async_invalidate_meter()
             self._async_record_error(self.priority, "identity", _identity_error(err), err)
-            return
+            return _poll_error(err)
 
         if previous_identity is not None and previous_identity != identity:
             # Old values were decoded against a different identity or scale.
@@ -348,7 +364,7 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
                 self._async_invalidate_meter()
                 status = "communication_error"
             self._async_record_error(slot, group, status, err)
-            return
+            return _poll_error(err)
 
         if slot.failures:
             _LOGGER.info("%s readings recovered for %s", group.capitalize(), self.name)
@@ -357,6 +373,9 @@ class MeterCoordinator(DataUpdateCoordinator[MeterReading]):
             slot.last_read = datetime.now(UTC).isoformat(timespec="seconds")
         self.meter_online = True
         self._async_publish()
+        if group == "priority":
+            return "ok" if ("power", None) in self._values[group] else "skipped"
+        return "ok" if self._values[group] else "skipped"
 
     async def _async_verify_identity(self, reader: RegisterReader) -> MeterIdentity:
         """Validate the installed model and check the configured physical serial."""
@@ -442,6 +461,15 @@ def _identity_error(err: Exception) -> str:
     return "identity_error"
 
 
+def _poll_error(err: Exception) -> PollOutcome:
+    """Classify an attempt independently of the entity availability reason."""
+    if isinstance(err, TimeoutError):
+        return "timeout"
+    if isinstance(err, _UNREACHABLE):
+        return "communication_error"
+    return "data_error"
+
+
 class GatewayRuntime:
     """Serialize scheduled polling across all units on this gateway."""
 
@@ -453,6 +481,9 @@ class GatewayRuntime:
         self.detail_interval = options["detail_scan_interval"]
         self._wake = asyncio.Event()
         self._poll_task: asyncio.Task[None] | None = None
+        self._metrics = GatewayPollMetrics(hass.loop.time())
+        self._next_paced_poll_at = -inf
+        self._pilot_override: _FastPoll | None = None
         registry = dr.async_get(hass)
         gateway = registry.async_get_or_create(
             config_entry_id=entry.entry_id,
@@ -512,19 +543,86 @@ class GatewayRuntime:
     @property
     def fast_poll_subentry_ids(self) -> frozenset[str]:
         """Report meters with an unexpired override."""
-        now = self.hass.loop.time()
-        return frozenset(
-            subentry_id
+        return frozenset(self._active_fast_polls(self.hass.loop.time()))
+
+    def _active_fast_polls(self, now: float) -> dict[str, _FastPoll]:
+        return {
+            subentry_id: fast
             for subentry_id, meter in self._meters_by_id.items()
-            if meter.fast_poll is not None and meter.fast_poll.expires_at > now
+            if (fast := meter.fast_poll) is not None and fast.expires_at > now
+        }
+
+    def poll_diagnostics(self) -> dict[str, object]:
+        """Return current polling targets and the gateway's measured performance."""
+        now = self.hass.loop.time()
+        active = self._active_fast_polls(now)
+        active_fast_units = {
+            self._meters_by_id[subentry_id].subentry.data["unit_id"]: fast.interval
+            for subentry_id, fast in active.items()
+        }
+        meter_units = [meter.subentry.data["unit_id"] for meter in self.meters]
+        result = self._metrics.snapshot(
+            now,
+            requested_power_interval=self.interval,
+            detail_interval=self.detail_interval,
+            active_fast_units=active_fast_units,
+            meter_units=meter_units,
+        )
+        pilot = self._pilot_override
+        pilot_count = sum(fast is pilot for fast in active.values())
+        result.update(
+            power_target_counts=dict(
+                Counter(str(active_fast_units.get(unit, self.interval)) for unit in meter_units)
+            ),
+            fast_target_counts=dict(
+                Counter(str(interval) for interval in active_fast_units.values())
+            ),
+            fast_pacing_active=(
+                self.interval < DEFAULT_POWER_SCAN_INTERVAL
+                or any(
+                    interval < DEFAULT_POWER_SCAN_INTERVAL
+                    for interval in active_fast_units.values()
+                )
+            ),
+            fast_pacing_max_utilization=_FAST_PACING_MAX_UTILIZATION,
+            power_pilot={
+                "active": bool(pilot_count),
+                "meter_count": pilot_count,
+                "target_interval_seconds": POWER_PILOT_INTERVAL,
+                "duration_seconds": POWER_PILOT_DURATION,
+                "expires_at": pilot.expires_at_utc if pilot_count and pilot is not None else None,
+                "max_meters": POWER_PILOT_MAX_METERS,
+            },
+        )
+        return result
+
+    @callback
+    def start_power_pilot(self, subentry_ids: Iterable[str]) -> None:
+        """Start a time-limited 10-second power pilot for up to 20 meters."""
+        selected = frozenset(subentry_ids)
+        if not selected:
+            raise PowerPilotError("no_meters_selected")
+        if len(selected) > POWER_PILOT_MAX_METERS:
+            raise PowerPilotError("pilot_meter_limit")
+        if not selected <= self._meters_by_id.keys():
+            raise PowerPilotError("meter_selection_changed")
+        active = self._active_fast_polls(self.hass.loop.time())
+        if any(fast is self._pilot_override for fast in active.values()):
+            raise PowerPilotError("pilot_already_active")
+        if active:
+            raise PowerPilotError("fast_poll_already_active")
+        self._pilot_override = self.start_fast_poll(
+            selected, POWER_PILOT_INTERVAL, POWER_PILOT_DURATION
         )
 
     @callback
     def start_fast_poll(
         self, subentry_ids: Iterable[str], interval_seconds: int, duration_seconds: int
-    ) -> None:
+    ) -> _FastPoll:
         """Temporarily use the selected priority interval for these meters."""
         now = self.hass.loop.time()
+        if any(fast is self._pilot_override for fast in self._active_fast_polls(now).values()):
+            raise PowerPilotError("pilot_already_active")
         expires_at_utc = (datetime.now(UTC) + timedelta(seconds=duration_seconds)).isoformat(
             timespec="seconds"
         )
@@ -533,6 +631,7 @@ class GatewayRuntime:
         for meter in meters:
             meter.async_set_fast_poll(fast)
         self._wake.set()
+        return fast
 
     @callback
     def stop_fast_poll(self, subentry_ids: Iterable[str]) -> None:
@@ -550,6 +649,7 @@ class GatewayRuntime:
             periodic = not self.entry.pref_disable_polling
             priority_meter = detail_meter = None
             priority_due = detail_due = expires_at = inf
+            pacing = self.interval < DEFAULT_POWER_SCAN_INTERVAL
             for meter in self.meters:
                 fast = meter.fast_poll
                 if fast is not None:
@@ -558,6 +658,7 @@ class GatewayRuntime:
                         fast = None
                     else:
                         expires_at = min(expires_at, fast.expires_at)
+                        pacing |= fast.interval < DEFAULT_POWER_SCAN_INTERVAL
                 due = meter.priority.deadline(periodic, fast)
                 if due < priority_due:
                     priority_due, priority_meter = due, meter
@@ -567,17 +668,42 @@ class GatewayRuntime:
                 if due < detail_due:
                     detail_due, detail_meter = due, meter
 
-            if detail_meter is not None and detail_due <= now and (
+            if pacing and now < self._next_paced_poll_at:
+                await self._async_wait(
+                    min(expires_at, max(self._next_paced_poll_at, min(priority_due, detail_due)))
+                )
+            elif detail_meter is not None and detail_due <= now and (
                 priority_due > now or priority_run >= _MAX_PRIORITY_POLLS
             ):
                 priority_run = 0
-                await detail_meter.async_poll("detail")
+                await self._async_dispatch(detail_meter, "detail")
             elif priority_meter is not None and priority_due <= now:
                 priority_run = min(priority_run + 1, _MAX_PRIORITY_POLLS)
-                await priority_meter.async_poll("priority")
+                await self._async_dispatch(priority_meter, "priority")
             else:
-                self._wake.clear()
-                wake_at = min(priority_due, detail_due, expires_at)
-                with suppress(TimeoutError):
-                    async with asyncio.timeout_at(wake_at if wake_at < inf else None):
-                        await self._wake.wait()
+                await self._async_wait(min(priority_due, detail_due, expires_at))
+
+    async def _async_dispatch(self, meter: MeterCoordinator, group: MeasurementGroup) -> None:
+        """Measure a complete group and budget idle time before the next paced poll."""
+        started_at = self.hass.loop.time()
+        fast = meter.fast_poll
+        target = fast.interval if fast is not None else meter.priority.interval
+        outcome = await meter.async_poll(group)
+        finished_at = self.hass.loop.time()
+        elapsed = finished_at - started_at
+        self._next_paced_poll_at = finished_at + elapsed * (1 / _FAST_PACING_MAX_UTILIZATION - 1)
+        self._metrics.record(
+            meter.subentry.data["unit_id"],
+            group,
+            started_at,
+            finished_at,
+            outcome,
+            power_sample=group == "priority" and outcome == "ok",
+            target_interval=target if group == "priority" else None,
+        )
+
+    async def _async_wait(self, wake_at: float) -> None:
+        self._wake.clear()
+        with suppress(TimeoutError):
+            async with asyncio.timeout_at(wake_at if wake_at < inf else None):
+                await self._wake.wait()

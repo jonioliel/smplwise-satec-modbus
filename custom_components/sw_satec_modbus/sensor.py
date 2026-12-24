@@ -21,8 +21,11 @@ from homeassistant.helpers.typing import UNDEFINED, UndefinedType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .config_model import serial_matches
-from .const import DOMAIN, MODEL_NAMES, POWER_ONLY_MODELS
+from .const import DEFAULT_POWER_SCAN_INTERVAL, DOMAIN, MODEL_NAMES, POWER_ONLY_MODELS
 from .coordinator import MeterCoordinator
+
+
+_FAST_DIAGNOSTIC_REFRESH_SECONDS = 60
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -320,6 +323,34 @@ class MeterDiagnostics(CoordinatorEntity[MeterCoordinator], SensorEntity):
         self._attr_device_info = device_info
         self._config = coordinator.subentry.data
         self._attr_native_value = str(self._config["unit_id"])
+
+        self._last_published_attributes: dict[str, int | str | bool | None] | None = None
+        self._next_timestamp_publish = 0.0
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Publish status changes promptly and combine fast timestamp-only updates."""
+        attributes = self.extra_state_attributes
+        previous = self._last_published_attributes
+        if attributes == previous:
+            return
+
+        coordinator = self.coordinator
+        interval = coordinator.fast_poll_interval or coordinator.priority.interval
+        now = self.hass.loop.time()
+        if (
+            interval < DEFAULT_POWER_SCAN_INTERVAL
+            and previous is not None
+            and now < self._next_timestamp_publish
+            and all(
+                key == "last_priority_read" or value == previous.get(key)
+                for key, value in attributes.items()
+            )
+        ):
+            return
+        self._last_published_attributes = attributes
+        self._next_timestamp_publish = now + _FAST_DIAGNOSTIC_REFRESH_SECONDS
+        self.async_write_ha_state()
 
     @property
     def available(self) -> bool:
